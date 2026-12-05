@@ -1,0 +1,22 @@
+# Automatic HTTPS in front of DM Samurai.
+# DS_DOMAIN = your domain (e.g. dms.mydealership.com) → free Let's Encrypt certificate.
+# DS_DOMAIN = localhost → Caddy's own local certificate (browser will warn; fine for trying it out).
+{$DS_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "geolocation=(), microphone=()"
+		-Server
+	}
+
+	# deal jackets, inspection photos
+	request_body {
+		max_size 50MB
+	}
+
+	reverse_proxy app:3000
+}

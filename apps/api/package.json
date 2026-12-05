@@ -1,0 +1,25 @@
+{
+  "name": "@dmsamurai/api",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "files": ["dist", "public"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/server.js"
+  },
+  "dependencies": {
+    "@dmsamurai/shared": "workspace:*",
+    "@fastify/static": "^11.0.0",
+    "dbmate": "^2.38.2",
+    "fastify": "^5.12.8",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "@types/pg": "^8.23.1",
+    "typescript": "~6.0.3"
+  }
+}

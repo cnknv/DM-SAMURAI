@@ -1,0 +1,10 @@
+packages:
+  - apps/*
+  - packages/*
+
+# `pnpm deploy` (Dockerfile) copies workspace packages like @dmsamurai/shared into the output
+injectWorkspacePackages: true
+
+# only sass's optional file watcher wants a build script; we don't need it
+allowBuilds:
+  '@parcel/watcher': false
