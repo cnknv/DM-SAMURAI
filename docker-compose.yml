@@ -75,6 +75,7 @@ services:
 
   worker:
     image: dmsamurai:local
+    pull_policy: never   # built by the app service, never on Docker Hub
     restart: unless-stopped
     depends_on:
       app:

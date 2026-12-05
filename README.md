@@ -10,8 +10,8 @@ inventory and recon, deals, buy-here-pay-here loan servicing, and your repair sh
 You need a Linux server (or your computer) with [Docker](https://docs.docker.com/engine/install/).
 
 ```bash
-git clone https://github.com/<owner>/dmsamurai.git
-cd dmsamurai
+git clone https://github.com/cnknv/DM-SAMURAI.git
+cd DM-SAMURAI
 ./setup.sh            # answers a few questions and generates your secret keys
 docker compose up -d  # first start takes a few minutes
 ```

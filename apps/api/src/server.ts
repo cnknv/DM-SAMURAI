@@ -19,7 +19,7 @@ const migrationVersions = (await readdir(migrationsDir))
   .map((f) => f.split('_')[0]!);
 
 // AGPL §13: the footer links to the source of the code actually running here
-const sourceUrl = process.env.DS_SOURCE_URL || 'https://github.com/<owner>/dmsamurai';
+const sourceUrl = process.env.DS_SOURCE_URL || 'https://github.com/cnknv/DM-SAMURAI';
 
 const app = Fastify({ logger: true });
 
