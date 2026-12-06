@@ -4,6 +4,7 @@
 // (CLAUDE.md rule 6) and an outbox event for other systems (rule 7).
 // Everyone at the rooftop can see the lot; only owner/manager/office see cost and gross and make changes.
 import { todayIn } from '@dmsamurai/shared/dates';
+import { FUEL_TYPES } from '@dmsamurai/shared/vin';
 import { money } from '@dmsamurai/shared/money';
 import type { FastifyInstance } from 'fastify';
 import { sql, type Kysely } from 'kysely';
@@ -49,6 +50,9 @@ const AddInput = z.object({
   model: text(50).min(1),
   trim: optionalText(50),
   bodyStyle: optionalText(50),
+  engine: optionalText(50),
+  drivetrain: optionalText(30),
+  fuelType: z.enum(FUEL_TYPES).nullable().optional(),
   exteriorColor: optionalText(50),
   titleBrand: z.enum(['clean', 'salvage', 'rebuilt', 'flood', 'lemon_buyback', 'hail', 'junk', 'tmu']).default('clean'),
   odometer: z.number().int().min(0).max(2_000_000),
@@ -211,6 +215,7 @@ export function registerInventoryRoutes(app: FastifyInstance) {
       await k.insertInto('master.vehicle').values({
         vin: input.vin, model_year: input.modelYear, make: input.make, model: input.model, trim: input.trim ?? null,
         body_style: input.bodyStyle ?? null, exterior_color: input.exteriorColor ?? null, title_brand: input.titleBrand,
+        engine: input.engine ?? null, drivetrain: input.drivetrain ?? null, fuel_type: input.fuelType ?? null,
       }).onConflict((oc) => oc.column('vin').doNothing()).execute();
       const vehicle = await k.selectFrom('master.vehicle').select('id').where('vin', '=', input.vin).executeTakeFirstOrThrow();
 

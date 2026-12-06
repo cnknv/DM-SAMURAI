@@ -23,6 +23,10 @@ export const SOURCE_LABELS: Record<string, string> = {
   trade_in: 'Trade-in', consignment: 'Consignment', repossession: 'Repossession',
 };
 
+export const FUEL_TYPES: Record<string, string> = {
+  gas: 'Gas', diesel: 'Diesel', hybrid: 'Hybrid', phev: 'Plug-in hybrid', ev: 'Electric', other: 'Other',
+};
+
 export const TITLE_BRANDS: Record<string, string> = {
   clean: 'Clean', salvage: 'Salvage', rebuilt: 'Rebuilt', flood: 'Flood', lemon_buyback: 'Lemon buyback', hail: 'Hail',
   junk: 'Junk', tmu: 'True mileage unknown',

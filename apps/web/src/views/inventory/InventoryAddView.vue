@@ -14,7 +14,7 @@ import DsSelect from '../../components/ds/DsSelect.vue';
 import { formatMoney } from '../../format';
 import AppShell from '../../layouts/AppShell.vue';
 import { dealershipId } from '../../session';
-import { SOURCE_LABELS, TITLE_BRANDS } from './inventory';
+import { FUEL_TYPES, SOURCE_LABELS, TITLE_BRANDS } from './inventory';
 
 const router = useRouter();
 const SOURCES = Object.fromEntries(
@@ -29,7 +29,7 @@ const now = new Date();
 const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
 const f = reactive({
-  vin: '', modelYear: '', make: '', model: '', trim: '', bodyStyle: '', exteriorColor: '', titleBrand: 'clean', odometer: '',
+  vin: '', modelYear: '', make: '', model: '', trim: '', bodyStyle: '', engine: '', drivetrain: '', fuelType: '', exteriorColor: '', titleBrand: 'clean', odometer: '',
   source: 'auction', sellerVendorId: '', purchaseDate: today, purchasePrice: '', buyerFee: '', otherFees: '',
   paidStatus: 'paid', floorplanLenderId: '', floorplanAmount: '',
   status: 'in_transit', stockNumber: '', lotLocation: '', listPrice: '',
@@ -62,7 +62,7 @@ const digits = (v: string) => v.replace(/[,\s]/g, '');
 
 // Look the VIN up as soon as it's complete and fill in the vehicle fields. A field the user typed
 // themselves is kept; one filled from an earlier VIN is replaced.
-const DECODED = ['modelYear', 'make', 'model', 'trim', 'bodyStyle'] as const;
+const DECODED = ['modelYear', 'make', 'model', 'trim', 'bodyStyle', 'engine', 'drivetrain', 'fuelType'] as const;
 type Decoded = Record<(typeof DECODED)[number], string | number | null> & { warning: string | null };
 const vinNote = ref('');
 let filled: Partial<Record<(typeof DECODED)[number], string>> = {};
@@ -97,6 +97,7 @@ async function submit() {
       dealershipId: dealershipId.value,
       body: {
         vin: f.vin, modelYear: Number(f.modelYear), make: f.make, model: f.model, trim: f.trim, bodyStyle: f.bodyStyle,
+        engine: f.engine, drivetrain: f.drivetrain, fuelType: f.fuelType || null,
         exteriorColor: f.exteriorColor, titleBrand: f.titleBrand, odometer: Number(digits(f.odometer)),
         source: f.source, sellerVendorId: FROM_VENDOR.includes(f.source) && f.sellerVendorId ? f.sellerVendorId : null,
         purchaseDate: f.purchaseDate, purchasePrice: f.purchasePrice, buyerFee: f.buyerFee || '0', otherFees: f.otherFees || '0',
@@ -148,6 +149,11 @@ async function submit() {
             <DsInput v-model="f.bodyStyle" label="Body" placeholder="Sedan, SUV, Crew Cab…" :maxlength="50" />
             <DsInput v-model="f.exteriorColor" label="Color" :maxlength="50" />
             <DsSelect v-model="f.titleBrand" label="Title" :options="TITLE_BRANDS" />
+          </div>
+          <div class="grid gap-4 md:grid-cols-3">
+            <DsInput v-model="f.engine" label="Engine" placeholder="2.5L 4-cyl" :maxlength="50" />
+            <DsInput v-model="f.drivetrain" label="Drivetrain" placeholder="FWD, RWD, AWD, 4WD" :maxlength="30" />
+            <DsSelect v-model="f.fuelType" label="Fuel" :options="FUEL_TYPES" placeholder="Choose one" :error="errors.fuelType" />
           </div>
         </div>
       </DsCard>

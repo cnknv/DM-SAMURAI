@@ -17,11 +17,11 @@ import { formatDate, formatInt, formatMoment, formatMoney } from '../../format';
 import AppShell from '../../layouts/AppShell.vue';
 import { dealershipId } from '../../session';
 import VehiclePhotos from './VehiclePhotos.vue';
-import { BUYERS_GUIDE, COST_TYPES, SOURCE_LABELS, STATUS_LABELS, TITLE_BRANDS, toneBadge, vehicleName, type InventoryRow } from './inventory';
+import { BUYERS_GUIDE, COST_TYPES, FUEL_TYPES, SOURCE_LABELS, STATUS_LABELS, TITLE_BRANDS, toneBadge, vehicleName, type InventoryRow } from './inventory';
 
 interface Unit extends InventoryRow {
   keys_count: number | null; pack?: string; base_cost?: string; dealer_warranty_terms: string | null;
-  body_style: string | null; interior_color: string | null; drivetrain: string | null; floorplan_amount?: string | null;
+  body_style: string | null; interior_color: string | null; drivetrain: string | null; engine: string | null; fuel_type: string | null; floorplan_amount?: string | null;
   floorplan_curtailment_due: string | null;
 }
 interface Detail {
@@ -255,6 +255,9 @@ async function addCost() {
               <div class="d-flex justify-content-between gap-3"><dt class="fg-3 fw-normal">Miles</dt><dd class="mb-0">{{ formatInt(unit.odometer_in) || '—' }}</dd></div>
               <div class="d-flex justify-content-between gap-3"><dt class="fg-3 fw-normal">Color</dt><dd class="mb-0">{{ unit.exterior_color || '—' }}</dd></div>
               <div class="d-flex justify-content-between gap-3"><dt class="fg-3 fw-normal">Body</dt><dd class="mb-0">{{ unit.body_style || '—' }}</dd></div>
+              <div class="d-flex justify-content-between gap-3"><dt class="fg-3 fw-normal">Engine</dt><dd class="mb-0">{{ unit.engine || '—' }}</dd></div>
+              <div class="d-flex justify-content-between gap-3"><dt class="fg-3 fw-normal">Drivetrain</dt><dd class="mb-0">{{ unit.drivetrain || '—' }}</dd></div>
+              <div class="d-flex justify-content-between gap-3"><dt class="fg-3 fw-normal">Fuel</dt><dd class="mb-0">{{ (unit.fuel_type && FUEL_TYPES[unit.fuel_type]) || '—' }}</dd></div>
               <div class="d-flex justify-content-between gap-3"><dt class="fg-3 fw-normal">Title</dt><dd class="mb-0">{{ TITLE_BRANDS[unit.title_brand] }}</dd></div>
               <div class="d-flex justify-content-between gap-3"><dt class="fg-3 fw-normal">Keys</dt><dd class="mb-0">{{ unit.keys_count ?? '—' }}</dd></div>
               <div class="d-flex justify-content-between gap-3"><dt class="fg-3 fw-normal">Arrived</dt><dd class="mb-0">{{ formatDate(unit.received_date) || 'Not yet' }}</dd></div>

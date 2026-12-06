@@ -8,6 +8,9 @@ B=https://localhost; J='content-type: application/json'
 ORG=00000000-0000-0000-0000-0000000e2e01; D=00000000-0000-0000-0000-0000000e2ed1
 OWN=00000000-0000-0000-0000-0000000e2e0a; SAL=00000000-0000-0000-0000-0000000e2e0b
 tok() { openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'; }
+# test passwords are random on every run: these throwaway accounts are deleted at the end
+PW_OWNER=$(tok); PW_SALES=$(tok);
+login() { printf '{"email":"%s","password":"%s"}' "$1" "$2"; }
 T1=$(tok); T2=$(tok); CJ=$(mktemp); CJ2=$(mktemp)
 cleanup() {
   $PSQL >/dev/null <<SQL
@@ -47,10 +50,10 @@ INSERT INTO platform.password_link (user_id, purpose, token_hash, expires_at) VA
 INSERT INTO sales.lender (organization_id, name, lender_type) VALUES ('$ORG', 'ZZ Floorplan', 'floorplan');
 SQL
 LENDER=$($PSQL -c "SELECT id FROM sales.lender WHERE organization_id = '$ORG'")
-curl -sk -o /dev/null -X POST -H "$J" -d "$(pw $T1 owner-password-123)" $B/api/password-link/use
-curl -sk -o /dev/null -X POST -H "$J" -d "$(pw $T2 sales-password-123)" $B/api/password-link/use
-curl -sk -o /dev/null -c $CJ -X POST -H "$J" -H "origin: $B" -d '{"email":"owner@e2e.example","password":"owner-password-123"}' $B/api/auth/sign-in/email
-curl -sk -o /dev/null -c $CJ2 -X POST -H "$J" -H "origin: $B" -d '{"email":"sam@e2e.example","password":"sales-password-123"}' $B/api/auth/sign-in/email
+curl -sk -o /dev/null -X POST -H "$J" -d "$(pw $T1 $PW_OWNER)" $B/api/password-link/use
+curl -sk -o /dev/null -X POST -H "$J" -d "$(pw $T2 $PW_SALES)" $B/api/password-link/use
+curl -sk -o /dev/null -c $CJ -X POST -H "$J" -H "origin: $B" -d "$(login owner@e2e.example $PW_OWNER)" $B/api/auth/sign-in/email
+curl -sk -o /dev/null -c $CJ2 -X POST -H "$J" -H "origin: $B" -d "$(login sam@e2e.example $PW_SALES)" $B/api/auth/sign-in/email
 $PSQL -c "UPDATE auth.\"user\" SET \"twoFactorEnabled\" = true WHERE email = 'owner@e2e.example'" >/dev/null
 H="x-dealership-id: $D"
 add() { c -b $CJ -H "$H" -X POST -H "$J" -d "$1" $B/api/inventory; }
@@ -60,10 +63,11 @@ echo "1 empty list:            $(c -b $CJ -H "$H" $B/api/inventory)"
 echo "2 kpis empty:            $(c -b $CJ -H "$H" $B/api/inventory/kpis)"
 add "{\"vin\":\"ZZT00000000000001\",$BASE,\"purchasePrice\":\"14100\",\"buyerFee\":\"395.50\",\"otherFees\":\"60\",\"paidStatus\":\"paid\",\"status\":\"in_transit\"}" >/dev/null; echo "3 add paid (auto #):     $R"
 U1=$(sed 's/.*"id":"\([^"]*\)".*/\1/' <<<"$R")
-add "{\"vin\":\"ZZT00000000000002\",$BASE,\"purchasePrice\":\"10000\",\"buyerFee\":\"0.10\",\"paidStatus\":\"floored\",\"floorplanLenderId\":\"$LENDER\",\"floorplanAmount\":\"9000\",\"status\":\"available\",\"listPrice\":\"13495\",\"stockNumber\":\"A-77\"}" >/dev/null; echo "4 add floored, own #:    $R"
+add "{\"vin\":\"ZZT00000000000002\",$BASE,\"engine\":\"2.5L 4-cyl\",\"drivetrain\":\"FWD\",\"fuelType\":\"hybrid\",\"purchasePrice\":\"10000\",\"buyerFee\":\"0.10\",\"paidStatus\":\"floored\",\"floorplanLenderId\":\"$LENDER\",\"floorplanAmount\":\"9000\",\"status\":\"available\",\"listPrice\":\"13495\",\"stockNumber\":\"A-77\"}" >/dev/null; echo "4 add floored, own #:    $R"
 U2=$(sed 's/.*"id":"\([^"]*\)".*/\1/' <<<"$R")
 add "{\"vin\":\"ZZT00000000000001\",$BASE,\"purchasePrice\":\"1\",\"paidStatus\":\"paid\",\"status\":\"available\"}" >/dev/null; echo "5 same VIN again:        $R"
 add "{\"vin\":\"ZZT00000000000003\",$BASE,\"purchasePrice\":\"1\",\"paidStatus\":\"paid\",\"status\":\"available\",\"stockNumber\":\"A-77\"}" >/dev/null; echo "6 stock # taken:         $R"
+add "{\"vin\":\"ZZT00000000000004\",$BASE,\"fuelType\":\"steam\",\"purchasePrice\":\"1\",\"paidStatus\":\"paid\",\"status\":\"available\"}" >/dev/null; echo "6b unknown fuel:         $R"
 add "{\"vin\":\"ZZT00000000000003\",$BASE,\"purchasePrice\":\"1\",\"paidStatus\":\"floored\",\"status\":\"available\"}" >/dev/null; echo "7 floored w/o lender:    $(printf %s "$R" | cut -c1-120)"
 add "{\"vin\":\"ZZT0000000000000O\",$BASE,\"purchasePrice\":\"12.345\",\"paidStatus\":\"paid\",\"status\":\"available\"}" >/dev/null; echo "8 bad VIN / money:       $(printf %s "$R" | cut -c1-200)"
 echo "9 price + arrive:        $(c -b $CJ -H "$H" -X POST -H "$J" -d '{"status":"available","listPrice":"17495","minPrice":"16495","lotLocation":"A5","keysCount":2,"buyersGuideType":"as_is","dealerWarrantyTerms":""}' $B/api/inventory/$U1)"
@@ -84,5 +88,9 @@ echo "23 db: price history:    $($PSQL -c "SELECT string_agg(h.list_price||' by 
 echo "24 db: outbox events:    $($PSQL -c "SELECT string_agg(event_type, ', ' ORDER BY seq) FROM platform.outbox_event WHERE dealership_id='$D'")"
 # VIN lookup (calls NHTSA vPIC: needs internet, unless VIN_DECODER=off)
 echo "25 vin decode:           $(c -b $CJ "$B/api/vin/4T1B11HK5JU123456")"
+echo "25b vin decode, EV:      $(c -b $CJ "$B/api/vin/5YJ3E1EA7KF317000")"
+echo "25c vin decode, F-150:   $(c -b $CJ "$B/api/vin/1FTEW1EP5JFA12345")"
+echo "25d vin decode, Prius:   $(c -b $CJ "$B/api/vin/JTDKARFU4J3061234")"
+echo "28 db: engine/drive/fuel: $($PSQL -c "SELECT string_agg(coalesce(engine,'-')||' | '||coalesce(drivetrain,'-')||' | '||coalesce(fuel_type,'-'), '; ' ORDER BY vin) FROM master.vehicle WHERE vin LIKE 'ZZT%'")"
 echo "26 vin, bad format:      $(c -b $CJ "$B/api/vin/4T1B11HK5JU12345O")"
 echo "27 vin, not signed in:   $(c "$B/api/vin/4T1B11HK5JU123456")"

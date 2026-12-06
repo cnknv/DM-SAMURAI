@@ -7,6 +7,9 @@ PSQL="docker compose exec -T postgres psql -U $POSTGRES_USER -d $POSTGRES_DB -At
 B=https://localhost; J='content-type: application/json'
 ORG=00000000-0000-0000-0000-0000000e2e01; D=00000000-0000-0000-0000-0000000e2ed1; OWN=00000000-0000-0000-0000-0000000e2e0a
 tok() { openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'; }
+# test passwords are random on every run: these throwaway accounts are deleted at the end
+PW_OWNER=$(tok); PW_SAM=$(tok); PW_SAM2=$(tok);
+login() { printf '{"email":"%s","password":"%s"}' "$1" "$2"; }
 T1=$(tok); CJ=$(mktemp); CJ2=$(mktemp)
 cleanup() {
   $PSQL >/dev/null <<SQL
@@ -34,9 +37,9 @@ SQL
 
 echo "1 lookup invite:            $(c -X POST -H "$J" -d "$(printf '{"token":"%s"}' "$T1")" $B/api/password-link)"
 echo "2 short password:           $(c -X POST -H "$J" -d "$(pw $T1 short)" $B/api/password-link/use)"
-echo "3 accept invite:            $(c -X POST -H "$J" -d "$(pw $T1 owner-password-123)" $B/api/password-link/use)"
-echo "4 reuse invite:             $(c -X POST -H "$J" -d "$(pw $T1 owner-password-123)" $B/api/password-link/use)"
-echo "5 sign in:                  $(c -c $CJ -X POST -H "$J" -H "origin: $B" -d '{"email":"owner@e2e.example","password":"owner-password-123"}' $B/api/auth/sign-in/email)"
+echo "3 accept invite:            $(c -X POST -H "$J" -d "$(pw $T1 $PW_OWNER)" $B/api/password-link/use)"
+echo "4 reuse invite:             $(c -X POST -H "$J" -d "$(pw $T1 $PW_OWNER)" $B/api/password-link/use)"
+echo "5 sign in:                  $(c -c $CJ -X POST -H "$J" -H "origin: $B" -d "$(login owner@e2e.example $PW_OWNER)" $B/api/auth/sign-in/email)"
 H="x-dealership-id: $D"
 echo "6 users w/o 2FA:            $(c -b $CJ -H "$H" $B/api/admin/users)"
 $PSQL -c "UPDATE auth.\"user\" SET \"twoFactorEnabled\" = true WHERE email = 'owner@e2e.example'" >/dev/null
@@ -45,18 +48,18 @@ echo "8 invite bad role:          $(c -b $CJ -H "$H" -X POST -H "$J" -d '{"email
 c -b $CJ -H "$H" -X POST -H "$J" -d '{"email":"Sam@E2E.example","firstName":"Sam","lastName":"Sales","roles":["sales"]}' $B/api/admin/users >/dev/null; echo "9 invite sales:             $R"
 SAM=$(sed 's/.*"id":"\([^"]*\)".*/\1/' <<<"$R"); T2=$(sed 's/.*#\([A-Za-z0-9_-]*\)".*/\1/' <<<"$R")
 echo "10 duplicate email:         $(c -b $CJ -H "$H" -X POST -H "$J" -d '{"email":"sam@e2e.example","firstName":"S","lastName":"S","roles":[]}' $B/api/admin/users)"
-echo "11 sam accepts:             $(c -X POST -H "$J" -d "$(pw $T2 sam-password-1234)" $B/api/password-link/use)"
-echo "12 sam signs in:            $(c -c $CJ2 -X POST -H "$J" -H "origin: $B" -d '{"email":"sam@e2e.example","password":"sam-password-1234"}' $B/api/auth/sign-in/email)"
+echo "11 sam accepts:             $(c -X POST -H "$J" -d "$(pw $T2 $PW_SAM)" $B/api/password-link/use)"
+echo "12 sam signs in:            $(c -c $CJ2 -X POST -H "$J" -H "origin: $B" -d "$(login sam@e2e.example $PW_SAM)" $B/api/auth/sign-in/email)"
 echo "13 sam opens dealership:    $(c -b $CJ2 -H "$H" $B/api/dealership)"
 echo "14 sam lists users:         $(c -b $CJ2 -H "$H" $B/api/admin/users)"
 echo "15 owner removes own owner: $(c -b $CJ -H "$H" -X POST -H "$J" -d '{"firstName":"Olive","lastName":"Owner","roles":["manager"],"isActive":true}' $B/api/admin/users/$OWN)"
 echo "16 owner deactivates self:  $(c -b $CJ -H "$H" -X POST -H "$J" -d '{"firstName":"Olive","lastName":"Owner","roles":["owner"],"isActive":false}' $B/api/admin/users/$OWN)"
 c -b $CJ -H "$H" -X POST -H "$J" -d '{}' $B/api/admin/users/$SAM/link >/dev/null; echo "17 reset link for sam:      $R"
 T3=$(sed 's/.*#\([A-Za-z0-9_-]*\)".*/\1/' <<<"$R")
-echo "18 sam resets password:     $(c -X POST -H "$J" -d "$(pw $T3 sam-new-password-99)" $B/api/password-link/use)"
+echo "18 sam resets password:     $(c -X POST -H "$J" -d "$(pw $T3 $PW_SAM2)" $B/api/password-link/use)"
 echo "19 sam old session:         $(c -b $CJ2 $B/api/me)"
-echo "20 sam old password:        $(c -X POST -H "$J" -H "origin: $B" -d '{"email":"sam@e2e.example","password":"sam-password-1234"}' $B/api/auth/sign-in/email)"
-echo "21 sam new password:        $(c -c $CJ2 -X POST -H "$J" -H "origin: $B" -d '{"email":"sam@e2e.example","password":"sam-new-password-99"}' $B/api/auth/sign-in/email)"
+echo "20 sam old password:        $(c -X POST -H "$J" -H "origin: $B" -d "$(login sam@e2e.example $PW_SAM)" $B/api/auth/sign-in/email)"
+echo "21 sam new password:        $(c -c $CJ2 -X POST -H "$J" -H "origin: $B" -d "$(login sam@e2e.example $PW_SAM2)" $B/api/auth/sign-in/email)"
 echo "22 owner deactivates sam:   $(c -b $CJ -H "$H" -X POST -H "$J" -d '{"firstName":"Samuel","lastName":"Sales","roles":["sales"],"isActive":false}' $B/api/admin/users/$SAM)"
 echo "23 sam session after:       $(c -b $CJ2 $B/api/me)"
 echo "24 link for inactive sam:   $(c -b $CJ -H "$H" -X POST -H "$J" -d '{}' $B/api/admin/users/$SAM/link)"

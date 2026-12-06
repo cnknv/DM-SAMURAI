@@ -8,6 +8,9 @@ B=https://localhost; J='content-type: application/json'
 ORG=00000000-0000-0000-0000-0000000e2e01; D=00000000-0000-0000-0000-0000000e2ed1
 OWN=00000000-0000-0000-0000-0000000e2e0a; TEC=00000000-0000-0000-0000-0000000e2e0c
 tok() { openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'; }
+# test passwords are random on every run: these throwaway accounts are deleted at the end
+PW_OWNER=$(tok); PW_TECH=$(tok);
+login() { printf '{"email":"%s","password":"%s"}' "$1" "$2"; }
 T1=$(tok); T2=$(tok); W=$(mktemp -d); CJ=$W/owner; CJ2=$W/tech
 cleanup() {
   $PSQL >/dev/null <<SQL
@@ -56,10 +59,10 @@ INSERT INTO platform.password_link (user_id, purpose, token_hash, expires_at) VA
   ('$OWN', 'invite', sha256(convert_to('$T1', 'UTF8')), now() + interval '1 hour'),
   ('$TEC', 'invite', sha256(convert_to('$T2', 'UTF8')), now() + interval '1 hour');
 SQL
-curl -sk -o /dev/null -X POST -H "$J" -d "$(pw $T1 owner-password-123)" $B/api/password-link/use
-curl -sk -o /dev/null -X POST -H "$J" -d "$(pw $T2 tech-password-1234)" $B/api/password-link/use
-curl -sk -o /dev/null -c $CJ -X POST -H "$J" -H "origin: $B" -d '{"email":"owner@e2e.example","password":"owner-password-123"}' $B/api/auth/sign-in/email
-curl -sk -o /dev/null -c $CJ2 -X POST -H "$J" -H "origin: $B" -d '{"email":"tech@e2e.example","password":"tech-password-1234"}' $B/api/auth/sign-in/email
+curl -sk -o /dev/null -X POST -H "$J" -d "$(pw $T1 $PW_OWNER)" $B/api/password-link/use
+curl -sk -o /dev/null -X POST -H "$J" -d "$(pw $T2 $PW_TECH)" $B/api/password-link/use
+curl -sk -o /dev/null -c $CJ -X POST -H "$J" -H "origin: $B" -d "$(login owner@e2e.example $PW_OWNER)" $B/api/auth/sign-in/email
+curl -sk -o /dev/null -c $CJ2 -X POST -H "$J" -H "origin: $B" -d "$(login tech@e2e.example $PW_TECH)" $B/api/auth/sign-in/email
 $PSQL -c "UPDATE auth.\"user\" SET \"twoFactorEnabled\" = true WHERE email = 'owner@e2e.example'" >/dev/null
 H="x-dealership-id: $D"
 BODY='{"vin":"ZZT00000000000009","modelYear":2018,"make":"Toyota","model":"Camry","odometer":81230,"source":"auction","purchaseDate":"2026-11-20","purchasePrice":"14100","paidStatus":"paid","status":"available"}'
