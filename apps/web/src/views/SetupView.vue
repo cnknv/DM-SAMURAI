@@ -7,6 +7,7 @@ import { api, ApiError } from '../api';
 import { authClient, authErrorMessage } from '../auth-client';
 import DsAlert from '../components/ds/DsAlert.vue';
 import DsButton from '../components/ds/DsButton.vue';
+import DsCheckbox from '../components/ds/DsCheckbox.vue';
 import DsInput from '../components/ds/DsInput.vue';
 import DsSelect from '../components/ds/DsSelect.vue';
 import AuthLayout from '../layouts/AuthLayout.vue';
@@ -17,8 +18,9 @@ const MIN_PASSWORD = 12; // same as the API
 const router = useRouter();
 const form = reactive({
   dealershipName: '', state: '', timezone: 'America/Chicago', defaultDocFee: '', salesTaxRate: '',
-  firstName: '', lastName: '', email: '', password: '', confirm: '',
+  firstName: '', lastName: '', email: '', password: '', confirm: '', demoData: false,
 });
+const demoFailed = ref(false);
 const errors = ref<Record<string, string>>({});
 const formError = ref('');
 const saving = ref(false);
@@ -52,13 +54,14 @@ async function submit() {
   if (!check()) return;
   saving.value = true;
   try {
-    await api('/api/setup', {
+    const res = await api<{ demoData: 'loaded' | 'failed' | 'none' }>('/api/setup', {
       body: {
         owner: { firstName: form.firstName, lastName: form.lastName, email: form.email, password: form.password },
         dealership: {
           name: form.dealershipName, state: form.state, timezone: form.timezone,
           defaultDocFee: form.defaultDocFee, salesTaxRate: form.salesTaxRate,
         },
+        demoData: form.demoData,
       },
     });
     markSetupDone();
@@ -68,7 +71,8 @@ async function submit() {
       formError.value = authErrorMessage(error);
       return;
     }
-    await router.push({ name: 'two-factor' });
+    if (res.demoData === 'failed') demoFailed.value = true; // stays here until they read it
+    else await router.push({ name: 'two-factor' });
   } catch (err) {
     if (err instanceof ApiError && err.code === 'invalid_input') {
       errors.value = Object.fromEntries(err.issues.map((i) => [FIELD[i.path] ?? i.path, i.message]));
@@ -117,8 +121,22 @@ async function submit() {
         <DsInput v-model="form.confirm" label="Confirm password" type="password" autocomplete="new-password" :error="errors.confirm" required />
       </section>
 
-      <DsAlert v-if="formError">{{ formError }}</DsAlert>
-      <DsButton type="submit" class="w-100" :loading="saving">Create owner account</DsButton>
+      <section class="vstack gap-2">
+        <h2 class="h5 mb-0">Demo data</h2>
+        <DsCheckbox v-model="form.demoData" label="Start with demo data"
+          hint="Fills your dealership with a made-up lot to try things out: about 30 cars with pictures, customers, sold deals, trade-ins and open quotes, all posted to the books. Leave it off for a real dealership: demo records can't be removed in one step." />
+      </section>
+
+      <template v-if="demoFailed">
+        <DsAlert theme="warning">
+          Your dealership is set up, but the demo data couldn't be loaded, so it starts empty. The server log has the details.
+        </DsAlert>
+        <DsButton class="w-100" @click="router.push({ name: 'two-factor' })">Continue</DsButton>
+      </template>
+      <template v-else>
+        <DsAlert v-if="formError">{{ formError }}</DsAlert>
+        <DsButton type="submit" class="w-100" :loading="saving">{{ form.demoData ? 'Create owner account and load demo' : 'Create owner account' }}</DsButton>
+      </template>
     </form>
   </AuthLayout>
 </template>

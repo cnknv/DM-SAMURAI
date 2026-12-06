@@ -2,7 +2,7 @@
 <!-- One vehicle: price & status, cost breakdown, added costs, price history, purchase details. -->
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { api, ApiError } from '../../api';
 import DsAlert from '../../components/ds/DsAlert.vue';
 import DsBadge from '../../components/ds/DsBadge.vue';
@@ -62,6 +62,25 @@ const canSell = computed(() => !!unit.value && !detail.value?.deal && !!unit.val
   && ['available', 'hold', 'in_recon'].includes(unit.value.status)
   && myRoles.value.some((r) => ['owner', 'manager', 'office', 'sales', 'f_and_i'].includes(r)));
 const editable = computed(() => !!detail.value?.showCost && !!unit.value && unit.value.status in SETTABLE);
+
+// ---- delete: owners, managers, office; never a car that's been on a deal (the API checks the rest) ----
+const router = useRouter();
+const canDelete = computed(() => !!unit.value && !detail.value?.deal && myRoles.value.some((r) => ['owner', 'manager', 'office'].includes(r)));
+const del = reactive({ confirming: false, busy: false, error: '' });
+async function deleteCar() {
+  del.busy = true;
+  del.error = '';
+  try {
+    await api(`/api/inventory/${unit.value!.id}/delete`, { body: {}, dealershipId: dealershipId.value });
+    await router.push({ name: 'inventory' });
+  } catch (err) {
+    del.error = err instanceof ApiError && err.code === 'car_has_history'
+      ? `This car can't be deleted: it has ${(err.body.history as string[] | undefined)?.join(', ') ?? 'history'}.`
+      : "Couldn't delete this car. Try again.";
+  } finally {
+    del.busy = false;
+  }
+}
 
 // ---- price & status ----
 const form = reactive({ status: '', listPrice: '', minPrice: '', lotLocation: '', keysCount: '', buyersGuideType: '', dealerWarrantyTerms: '', busy: false, error: '', saved: false });
@@ -298,6 +317,24 @@ async function addCost() {
                 <span class="small fg-3 text-end">{{ formatMoment(h.changed_at) }}<template v-if="h.changed_by"><br />{{ h.changed_by }}</template></span>
               </li>
             </ol>
+          </DsCard>
+
+          <DsCard v-if="canDelete" title="Delete this car">
+            <div class="vstack gap-3">
+              <p class="small fg-3 mb-0">
+                For a car added by mistake, or one that's gone. Its purchase and costs are reversed in the books,
+                and its photos are removed. This can't be undone.
+              </p>
+              <DsAlert v-if="del.error">{{ del.error }}</DsAlert>
+              <template v-if="del.confirming">
+                <p class="mb-0"><strong>Delete stock #{{ unit.stock_number }}, {{ vehicleName(unit) }}?</strong></p>
+                <div class="d-flex gap-2">
+                  <DsButton theme="danger" size="sm" :loading="del.busy" @click="deleteCar">Yes, delete it</DsButton>
+                  <DsButton variant="text" theme="secondary" size="sm" @click="del.confirming = false">Cancel</DsButton>
+                </div>
+              </template>
+              <DsButton v-else variant="outline" theme="danger" size="sm" @click="del.confirming = true">Delete car</DsButton>
+            </div>
           </DsCard>
         </div>
       </div>

@@ -2,7 +2,8 @@
 export interface Issue { path: string; message: string }
 
 export class ApiError extends Error {
-  constructor(public status: number, public code: string, public issues: Issue[] = []) {
+  /** body: the whole error response, for errors that carry more than a code (e.g. `history`) */
+  constructor(public status: number, public code: string, public issues: Issue[] = [], public body: Record<string, unknown> = {}) {
     super(code);
   }
 }
@@ -19,6 +20,6 @@ export async function api<T>(path: string, opts: { body?: unknown; dealershipId?
     body: opts.body === undefined ? undefined : form ? (opts.body as FormData) : JSON.stringify(opts.body),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(res.status, data.error ?? 'request_failed', data.issues);
+  if (!res.ok) throw new ApiError(res.status, data.error ?? 'request_failed', data.issues, data);
   return data as T;
 }

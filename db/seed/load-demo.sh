@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Loads demo inventory, customers and deals into a dealership, for trying the app.
+# Loads demo inventory, customers, deals and trade-ins into a dealership, for trying the app.
 # Never run this on a real dealer's data. Safe to run again: parts already loaded are skipped.
 #   ./db/seed/load-demo.sh                 # the only (or first) dealership
 #   ./db/seed/load-demo.sh <dealership-id>
@@ -21,4 +21,11 @@ if [ -z "$(psql -At -c "SELECT 1 FROM master.customer WHERE dealership_id = '$id
 else
   echo "Demo customers and deals already loaded."
 fi
+if [ -z "$(psql -At -c "SELECT 1 FROM master.vehicle WHERE vin = '2HGFB2F59CH512340'")" ]; then
+  psql -v dealership_id="$id" -o /dev/null < db/seed/demo-trades.sql
+else
+  echo "Demo trade-ins already loaded."
+fi
+# a drawn picture for each car without photos (needs the app container running)
+docker compose exec -T -w /app/api app node dist/demo-pictures.js "$id"
 echo "Done."

@@ -16,6 +16,8 @@ T1=$(tok); T2=$(tok); CJ=$(mktemp); CJ2=$(mktemp)
 cleanup() {
   $PSQL >/dev/null <<SQL
 DELETE FROM auth."user" WHERE email LIKE '%@e2e.example';
+-- on a dev machine every browser shares one address with these tests: don't leave the sign-in limiter full
+DELETE FROM auth."rateLimit" WHERE key LIKE '%/sign-in/%' OR key LIKE '%/two-factor/%';
 DELETE FROM platform.accounting_entry WHERE dealership_id = '$D';
 DELETE FROM platform.outbox_event WHERE dealership_id = '$D';
 DELETE FROM sales.deal WHERE dealership_id = '$D';
@@ -152,3 +154,10 @@ post $CJ '{"name":"","state":"XX","timezone":"America/Chicago","defaultDocFee":"
 get $CJ /api/admin/rooftops; echo "53 list:                      $(grep -o '"name":"[^"]*"' <<<"$R" | tr '\n' ' ')"
 echo "54 db: owner at new rooftop: $($PSQL -c "SELECT r.code||' same group '||(d.organization_id = '$ORG') FROM platform.user_role ur JOIN platform.role r ON r.id = ur.role_id JOIN platform.dealership d ON d.id = ur.dealership_id WHERE ur.dealership_id = '$RT'")"
 R=$(curl -sk -b $CJ -H "x-dealership-id: $RT" -w ' [%{http_code}]' $B/api/admin/rooftop); echo "55 owner opens new rooftop:  $(cut -c1-120 <<<"$R")"
+
+# Home sales chart: 12 months, this month has the 3 finalized test deals
+get $CJ /api/deals/monthly; echo "56 owner monthly:           months=$(grep -o '"month"' <<<"$R" | wc -l | tr -d ' ') last=$(grep -o '{"month":"[^}]*}\],"showCost":[a-z]*' <<<"$R")"
+get $CJ2 /api/deals/monthly; echo "57 sales monthly:           last=$(grep -o '{"month":"[^}]*}\],"showCost":[a-z]*' <<<"$R")"
+
+# a car that's been on a deal can't be deleted
+post $CJ '{}' /api/inventory/$U1/delete; echo "58 delete sold car:          $R"

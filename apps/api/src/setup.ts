@@ -5,6 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { auth, MIN_PASSWORD_LENGTH } from './auth.js';
 import { pool } from './db.js';
+import { loadDemoData } from './demo.js';
 import { HttpError } from './tenant.js';
 import { amount, badInput } from './validate.js';
 
@@ -27,6 +28,7 @@ const SetupInput = z.object({
     defaultDocFee: amount('99999.99', 2),
     salesTaxRate: amount('25', 4), // percent
   }),
+  demoData: z.boolean().default(false), // fill the new rooftop with the demo lot (see demo.ts)
 });
 
 export function registerSetupRoutes(app: FastifyInstance) {
@@ -41,10 +43,11 @@ export function registerSetupRoutes(app: FastifyInstance) {
     if (!parsed.success) {
       return badInput(reply, parsed.error);
     }
-    const { owner, dealership } = parsed.data;
+    const { owner, dealership, demoData } = parsed.data;
 
     // Public sign-up is off, so create the login through Better Auth's internal adapter.
     const ctx = await auth.$context;
+    let dealershipId: string;
     const user = await ctx.internalAdapter.createUser({
       email: owner.email, name: `${owner.firstName} ${owner.lastName}`, emailVerified: true,
     }, { method: 'email-password' });
@@ -52,15 +55,25 @@ export function registerSetupRoutes(app: FastifyInstance) {
       await ctx.internalAdapter.linkAccount({
         userId: user.id, providerId: 'credential', accountId: user.id, password: await ctx.password.hash(owner.password),
       });
-      await pool.query('SELECT platform.complete_setup($1, $2, $3, $4, $5, $6, $7, $8, $9)', [
+      const { rows: [created] } = await pool.query<{ id: string }>('SELECT platform.complete_setup($1, $2, $3, $4, $5, $6, $7, $8, $9) AS id', [
         user.id, owner.email, owner.firstName, owner.lastName,
         dealership.name, dealership.state, dealership.timezone, dealership.defaultDocFee, dealership.salesTaxRate,
       ]);
+      dealershipId = created!.id;
     } catch (err) {
       await ctx.internalAdapter.deleteUser(user.id); // don't leave a login with no dealership behind
       if (err instanceof Error && err.message === 'setup_already_done') throw new HttpError(404, 'not_found');
       throw err;
     }
-    return { ok: true };
+    // setup has succeeded either way; a demo that fails to load leaves an empty, working rooftop
+    if (demoData) {
+      try {
+        await loadDemoData(dealershipId, user.id);
+      } catch (err) {
+        req.log.error({ err }, 'demo data failed to load');
+        return { ok: true, demoData: 'failed' };
+      }
+    }
+    return { ok: true, demoData: demoData ? 'loaded' : 'none' };
   });
 }

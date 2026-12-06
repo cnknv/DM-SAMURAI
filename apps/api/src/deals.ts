@@ -462,6 +462,21 @@ export function registerDealRoutes(app: FastifyInstance) {
     });
   });
 
+  // Home chart: finalized deals per month, the last 12 months (this one included), empty months as 0.
+  // Gross only for COST_VIEWERS.
+  app.get('/api/deals/monthly', (req) =>
+    inDealership(req, async (db, staff) => {
+      const k = kysely(db);
+      const thisMonth = (await today(k, staff.dealershipId)).slice(0, 7) + '-01';
+      const { rows } = await sql<{ month: string; sold: number; front_gross: string }>`
+        SELECT to_char(m, 'YYYY-MM') AS month, count(d.id)::int AS sold, coalesce(sum(d.front_gross), 0)::text AS front_gross
+          FROM generate_series(${thisMonth}::date - interval '11 months', ${thisMonth}::date, interval '1 month') AS m
+          LEFT JOIN sales.deal d ON d.status = 'finalized' AND date_trunc('month', d.contract_date) = m
+         GROUP BY m ORDER BY m`.execute(k);
+      const showCost = has(staff, COST_VIEWERS);
+      return { months: rows.map((r) => ({ month: r.month, sold: r.sold, frontGross: showCost ? r.front_gross : null })), showCost };
+    }));
+
   // Finance sources for outside-finance deals (the group's own list plus shared ones)
   app.get('/api/lenders', (req) =>
     inDealership(req, (db) => kysely(db).selectFrom('sales.lender').select(['id', 'name', 'lender_type'])

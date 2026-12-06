@@ -2,7 +2,7 @@
 <!-- Signed-in screens: the design system's app-shell (inventory.html) plus a top header with the user menu. -->
 <script setup lang="ts">
 import { computed } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { authClient } from '../auth-client';
 import DsAvatar from '../components/ds/DsAvatar.vue';
 import DsDropdown from '../components/ds/DsDropdown.vue';
@@ -12,16 +12,21 @@ import { logoMark } from '../logos';
 import { dealershipId, isOwner, me } from '../session';
 import { theme } from '../theme';
 
+const route = useRoute();
 const router = useRouter();
 const userName = computed(() => me.value?.user.name ?? '');
 const rooftops = computed(() => me.value?.dealerships ?? []);
 const rooftopOptions = computed(() => Object.fromEntries(rooftops.value.map((d) => [d.id, d.name])));
 
-// another rooftop's data replaces this one's: start from Home there
+// pages showing one record of the old rooftop go to the matching list; every other page stays put
+// (its screen reloads for the new rooftop)
+const LIST_FOR: Record<string, string> = { 'inventory-unit': 'inventory', deal: 'deals', 'deal-add': 'deals', customer: 'customers' };
 async function switchRooftop(id: string) {
   if (!id || id === dealershipId.value) return;
   dealershipId.value = id;
-  await router.push({ name: 'home' });
+  const list = LIST_FOR[String(route.name)];
+  if (list) await router.push({ name: list });
+  else if (route.meta.ownersOnly && !isOwner.value) await router.push({ name: 'home' });
 }
 
 async function signOut() {

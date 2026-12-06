@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-or-later
--- Demo customers, lenders and deals, on top of demo.sql (load both with ./db/seed/load-demo.sh).
+-- Demo customers, lenders and deals, on top of demo.sql (load all with ./db/seed/load-demo.sh).
 -- Not a migration: real installs never get it. Names, phones, emails and VINs are made up
 -- (phones use the 555-01xx range reserved for fiction).
 --   * 8 cars bought and sold over the last two months (cash and financed), posted to the books

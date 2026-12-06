@@ -15,6 +15,8 @@ T1=$(tok); T2=$(tok); W=$(mktemp -d); CJ=$W/owner; CJ2=$W/tech
 cleanup() {
   $PSQL >/dev/null <<SQL
 DELETE FROM auth."user" WHERE email LIKE '%@e2e.example';
+-- on a dev machine every browser shares one address with these tests: don't leave the sign-in limiter full
+DELETE FROM auth."rateLimit" WHERE key LIKE '%/sign-in/%' OR key LIKE '%/two-factor/%';
 DELETE FROM platform.accounting_entry WHERE dealership_id = '$D';
 DELETE FROM platform.outbox_event WHERE dealership_id = '$D';
 DELETE FROM sales.inventory_photo WHERE inventory_unit_id IN (SELECT id FROM sales.inventory_unit WHERE dealership_id = '$D');

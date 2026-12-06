@@ -11,6 +11,8 @@ import { sql, type Kysely } from 'kysely';
 import type { DB } from '@dmsamurai/shared/db-types';
 import { z } from 'zod';
 import { kysely } from './kysely.js';
+import { keys as photoKeys } from './photos.js';
+import { files } from './storage.js';
 import { HttpError, inDealership, type Staff } from './tenant.js';
 import { amount, badInput, calendarDate } from './validate.js';
 
@@ -121,7 +123,79 @@ const today = async (k: Kysely<DB>, dealershipId: string) => {
 
 const pgCode = (err: unknown) => (err as { code?: string; constraint?: string });
 
+// what makes a car part of the dealership's history: such a car can't be deleted
+const HISTORY = [
+  ['sales.deal', 'inventory_unit_id', 'a deal'],
+  ['sales.deal_trade_in', 'resulting_inventory_unit_id', 'came in as a trade-in'],
+  ['sales.title_record', 'inventory_unit_id', 'a title record'],
+  ['sales.recon_order', 'inventory_unit_id', 'a recon order'],
+  ['sales.lead', 'inventory_unit_id', 'a lead'],
+  ['bhph.repossession', 'resale_inventory_unit_id', 'a repossession'],
+  ['service.repair_order', 'inventory_unit_id', 'a repair order'],
+] as const;
+
 export function registerInventoryRoutes(app: FastifyInstance) {
+  // Delete a car added by mistake (or one that's simply gone): its purchase and costs are reversed in the
+  // books (posted entries are never edited), then the car, its costs, price history and photos are removed.
+  app.post<{ Params: { id: string } }>('/api/inventory/:id/delete', async (req, reply) => {
+    if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
+    const result = await inDealership(req, async (db, staff) => {
+      if (!canEdit(staff)) throw new HttpError(403, 'not_allowed');
+      const k = kysely(db);
+      const unit = await k.selectFrom('sales.inventory_unit as iu').innerJoin('master.vehicle as v', 'v.id', 'iu.vehicle_id')
+        .select(['iu.id', 'iu.stock_number', 'iu.status', 'iu.acquisition_id', 'v.vin', 'v.model_year', 'v.make', 'v.model'])
+        .where('iu.id', '=', req.params.id).forUpdate('iu').executeTakeFirst();
+      if (!unit) throw new HttpError(404, 'not_found');
+      const history: string[] = [];
+      for (const [table, column, what] of HISTORY) {
+        const { rows } = await sql<{ n: number }>`SELECT count(*)::int AS n FROM ${sql.table(table)} WHERE ${sql.ref(column)} = ${unit.id}`.execute(k);
+        if (rows[0]!.n) history.push(what);
+      }
+      if (history.length) return { blocked: history };
+
+      // reverse every entry the car caused: its purchase and each added cost (not ones already reversed)
+      const costIds = (await k.selectFrom('sales.inventory_cost_entry').select('id').where('inventory_unit_id', '=', unit.id).execute()).map((c) => c.id);
+      const sources = [...(unit.acquisition_id ? [unit.acquisition_id] : []), ...costIds];
+      const entries = sources.length
+        ? await k.selectFrom('platform.accounting_entry as e').select(['e.id', 'e.journal_code', 'e.source_type', 'e.source_id', 'e.description'])
+          .where('e.source_id', 'in', sources).where('e.source_type', 'in', ['vehicle_acquisition', 'inventory_cost_entry'])
+          .where('e.reverses_entry_id', 'is', null)
+          .where((w) => w.not(w.exists(w.selectFrom('platform.accounting_entry as r').select('r.id').whereRef('r.reverses_entry_id', '=', 'e.id'))))
+          .execute()
+        : [];
+      const date = await today(k, staff.dealershipId);
+      for (const e of entries) {
+        const { id } = await k.insertInto('platform.accounting_entry').values({
+          dealership_id: staff.dealershipId, journal_code: e.journal_code, accounting_date: date, source_type: e.source_type,
+          source_id: e.source_id, reverses_entry_id: e.id, description: `Reversal (car deleted): ${e.description ?? ''}`.trim(),
+        }).returning('id').executeTakeFirstOrThrow();
+        const lines = await k.selectFrom('platform.accounting_line').select(['posting_code', 'control_number', 'debit', 'credit', 'memo'])
+          .where('entry_id', '=', e.id).execute();
+        await k.insertInto('platform.accounting_line').values(lines.map((l) => ({
+          entry_id: id, posting_code: l.posting_code, control_number: l.control_number, debit: l.credit, credit: l.debit, memo: l.memo,
+        }))).execute();
+      }
+
+      const photos = (await k.selectFrom('sales.inventory_photo').select('id').where('inventory_unit_id', '=', unit.id).execute()).map((p) => p.id);
+      await k.deleteFrom('sales.inventory_unit').where('id', '=', unit.id).execute(); // costs, price history, photo rows cascade
+      if (unit.acquisition_id) {
+        await k.deleteFrom('sales.vehicle_acquisition').where('id', '=', unit.acquisition_id)
+          .where((w) => w.not(w.exists(w.selectFrom('sales.inventory_unit').select('id').where('acquisition_id', '=', unit.acquisition_id)))).execute();
+      }
+      await k.insertInto('platform.audit_log').values({
+        dealership_id: staff.dealershipId, user_id: staff.appUserId, table_name: 'inventory_unit', record_id: unit.id, action: 'delete',
+        changed_fields: JSON.stringify({ stock_number: unit.stock_number, vin: unit.vin, status: unit.status, reversed_entries: entries.length }),
+      }).execute();
+      await outbox(k, staff.dealershipId, 'inventory.unit_deleted', unit.id, { stockNumber: unit.stock_number, vin: unit.vin });
+      return { deleted: { unitId: unit.id, photos, reversed: entries.length, dealershipId: staff.dealershipId } };
+    });
+    if ('blocked' in result) return reply.code(409).send({ error: 'car_has_history', history: result.blocked });
+    // files go only once the delete is committed
+    const { unitId, photos, reversed, dealershipId } = result.deleted;
+    await files.remove(photos.flatMap((p) => photoKeys(dealershipId, unitId, p))).catch((err) => req.log.warn({ err }, 'photo files left behind'));
+    return { ok: true, reversedEntries: reversed };
+  });
+
   app.get('/api/inventory', async (req, reply) => {
     const parsed = ListQuery.safeParse(req.query);
     if (!parsed.success) return badInput(reply, parsed.error);

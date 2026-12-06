@@ -15,6 +15,8 @@ T1=$(tok); T2=$(tok); CJ=$(mktemp); CJ2=$(mktemp)
 cleanup() {
   $PSQL >/dev/null <<SQL
 DELETE FROM auth."user" WHERE email LIKE '%@e2e.example';
+-- on a dev machine every browser shares one address with these tests: don't leave the sign-in limiter full
+DELETE FROM auth."rateLimit" WHERE key LIKE '%/sign-in/%' OR key LIKE '%/two-factor/%';
 DELETE FROM platform.accounting_entry WHERE dealership_id = '$D';
 DELETE FROM platform.outbox_event WHERE dealership_id = '$D';
 DELETE FROM sales.inventory_cost_entry WHERE inventory_unit_id IN (SELECT id FROM sales.inventory_unit WHERE dealership_id = '$D');
@@ -94,3 +96,15 @@ echo "25d vin decode, Prius:   $(c -b $CJ "$B/api/vin/JTDKARFU4J3061234")"
 echo "28 db: engine/drive/fuel: $($PSQL -c "SELECT string_agg(coalesce(engine,'-')||' | '||coalesce(drivetrain,'-')||' | '||coalesce(fuel_type,'-'), '; ' ORDER BY vin) FROM master.vehicle WHERE vin LIKE 'ZZT%'")"
 echo "26 vin, bad format:      $(c -b $CJ "$B/api/vin/4T1B11HK5JU12345O")"
 echo "27 vin, not signed in:   $(c "$B/api/vin/4T1B11HK5JU123456")"
+
+# Delete a car: purchase and costs reversed, car gone, VIN free again
+R=$(c -b $CJ -H "$H" -X POST -H "$J" -d "{\"vin\":\"ZZT00000000000099\",$BASE,\"purchasePrice\":\"8000\",\"buyerFee\":\"300\",\"paidStatus\":\"paid\",\"status\":\"available\",\"listPrice\":\"11995\"}" $B/api/inventory); UD=$(sed 's/.*"id":"\([^"]*\)".*/\1/' <<<"$R")
+SD=$($PSQL -c "SELECT stock_number FROM sales.inventory_unit WHERE id = '$UD'")
+c -b $CJ -H "$H" -X POST -H "$J" -d '{"costType":"recon","description":"Tires","amount":"640.25","paid":true}' $B/api/inventory/$UD/costs >/dev/null
+echo "29 sales deletes car:    $(c -b $CJ2 -H "$H" -X POST -H "$J" -d '{}' $B/api/inventory/$UD/delete)"
+echo "30 owner deletes car:    $(c -b $CJ -H "$H" -X POST -H "$J" -d '{}' $B/api/inventory/$UD/delete)"
+echo "31 delete again:         $(c -b $CJ -H "$H" -X POST -H "$J" -d '{}' $B/api/inventory/$UD/delete)"
+echo "32 db: car, costs gone:  $($PSQL -c "SELECT (SELECT count(*) FROM sales.inventory_unit WHERE id = '$UD')||' units, '||(SELECT count(*) FROM sales.inventory_cost_entry WHERE inventory_unit_id = '$UD')||' costs'")"
+echo "33 db: stock #$SD books:  $($PSQL -c "SELECT count(DISTINCT e.id)||' entries ('||count(DISTINCT e.id) FILTER (WHERE e.reverses_entry_id IS NOT NULL)||' reversals), net '||coalesce(sum(l.debit - l.credit) FILTER (WHERE l.posting_code = 'VEHICLE_INVENTORY'), 0)||' inventory, '||coalesce(sum(l.debit - l.credit) FILTER (WHERE l.posting_code = 'BANK'), 0)||' bank' FROM platform.accounting_line l JOIN platform.accounting_entry e ON e.id = l.entry_id WHERE l.control_number = '$SD' AND e.dealership_id = '$D'")"
+echo "34 db: audit:            $($PSQL -c "SELECT action||' '||(changed_fields->>'stock_number')||' reversed '||(changed_fields->>'reversed_entries') FROM platform.audit_log WHERE record_id = '$UD'")"
+R=$(c -b $CJ -H "$H" -X POST -H "$J" -d "{\"vin\":\"ZZT00000000000099\",$BASE,\"purchasePrice\":\"8000\",\"paidStatus\":\"paid\",\"status\":\"available\",\"listPrice\":\"11995\"}" $B/api/inventory); echo "35 same VIN added again: ${R: -5}"

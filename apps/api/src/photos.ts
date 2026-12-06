@@ -27,9 +27,9 @@ function requirePhotoRole(staff: Staff) {
 const UUID = z.guid();
 const key = (dealershipId: string, unitId: string, photoId: string, size: Size) =>
   `photos/${dealershipId}/${unitId}/${photoId}-${size}.webp`;
-const keys = (d: string, u: string, p: string) => SIZES.map((s) => key(d, u, p, s));
+export const keys = (d: string, u: string, p: string) => SIZES.map((s) => key(d, u, p, s));
 
-async function toWebp(input: Buffer) {
+export async function toWebp(input: Buffer) {
   try {
     const img = sharp(input, { limitInputPixels: 100_000_000 }).rotate(); // rotate(): follow the EXIF orientation
     const large = await img.clone()
