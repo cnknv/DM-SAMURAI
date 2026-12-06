@@ -7,7 +7,9 @@
   "exports": {
     "./crypto": "./dist/crypto.js",
     "./money": "./dist/money.js",
+    "./phone": "./dist/phone.js",
     "./dates": "./dist/dates.js",
+    "./deal": "./dist/deal.js",
     "./us": "./dist/us.js",
     "./vin": "./dist/vin.js",
     "./db-types": "./dist/db-types.js"
@@ -28,6 +30,7 @@
   "dependencies": {
     "date-fns": "^4.4.0",
     "decimal.js": "^10.6.0",
-    "kysely": "^0.29.9"
+    "kysely": "^0.29.9",
+    "libphonenumber-js": "^1.13.18"
   }
 }

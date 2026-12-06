@@ -6,11 +6,14 @@ import { createLocalCipher } from '@dmsamurai/shared/crypto';
 import { fromNodeHeaders } from 'better-auth/node';
 import Fastify from 'fastify';
 import { registerAccountRoutes } from './account.js';
+import { registerCustomerRoutes } from './customers.js';
+import { registerDealRoutes } from './deals.js';
 import { registerInventoryRoutes } from './inventory.js';
 import { registerPhotoRoutes } from './photos.js';
 import { auth } from './auth.js';
 import { pool } from './db.js';
 import { registerSetupRoutes, setupNeeded } from './setup.js';
+import { registerRooftopRoutes } from './rooftop.js';
 import { registerUserRoutes } from './users.js';
 import { registerVinRoutes } from './vin.js';
 import { HttpError, inDealership, requireSession } from './tenant.js';
@@ -74,6 +77,9 @@ registerAccountRoutes(app);
 registerUserRoutes(app);
 registerInventoryRoutes(app);
 registerVinRoutes(app);
+registerCustomerRoutes(app);
+registerDealRoutes(app);
+registerRooftopRoutes(app);
 await registerPhotoRoutes(app);
 
 // Who am I, and which rooftops can I pick? (before a rooftop is selected)

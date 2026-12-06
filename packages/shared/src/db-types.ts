@@ -483,6 +483,23 @@ export interface MasterCustomerContactPoint {
   verified_at: Timestamp | null;
 }
 
+export interface MasterVCustomerList {
+  business_name: string | null;
+  cars_bought: Int8 | null;
+  city: string | null;
+  created_at: Timestamp | null;
+  customer_number: string | null;
+  customer_type: string | null;
+  dealership_id: string | null;
+  display_name: string | null;
+  do_not_contact: boolean | null;
+  email: string | null;
+  first_name: string | null;
+  id: string | null;
+  last_name: string | null;
+  phone: string | null;
+}
+
 export interface MasterVehicle {
   body_style: string | null;
   created_at: Generated<Timestamp>;
@@ -884,6 +901,7 @@ export interface SalesDeal {
   tax_jurisdiction: string | null;
   taxable_amount: Numeric | null;
   total_down: Generated<Numeric>;
+  trade_tax_credit: Generated<boolean>;
   unwind_reason: string | null;
   updated_at: Generated<Timestamp>;
   vehicle_cost_snapshot: Numeric | null;
@@ -959,7 +977,7 @@ export interface SalesDealProduct {
 }
 
 export interface SalesDealTradeIn {
-  acv: Numeric;
+  acv: Numeric | null;
   allowance: Numeric;
   deal_id: string;
   id: Generated<string>;
@@ -1148,6 +1166,33 @@ export interface SalesVCampaignPerformance {
   leads: Int8 | null;
   name: string | null;
   recipients: Int8 | null;
+}
+
+export interface SalesVDealList {
+  amount_financed: Numeric | null;
+  back_gross: Numeric | null;
+  buyer_id: string | null;
+  buyer_name: string | null;
+  contract_date: string | null;
+  created_at: Timestamp | null;
+  customer_number: string | null;
+  deal_number: string | null;
+  deal_type: string | null;
+  dealership_id: string | null;
+  discount: Numeric | null;
+  finalized_at: Timestamp | null;
+  front_gross: Numeric | null;
+  id: string | null;
+  inventory_unit_id: string | null;
+  make: string | null;
+  model: string | null;
+  model_year: number | null;
+  salesperson: string | null;
+  selling_price: Numeric | null;
+  status: string | null;
+  stock_number: string | null;
+  trim: string | null;
+  vin: string | null;
 }
 
 export interface SalesVehicleAcquisition {
@@ -1572,6 +1617,7 @@ export interface DB {
   "master.customer_address": MasterCustomerAddress;
   "master.customer_consent": MasterCustomerConsent;
   "master.customer_contact_point": MasterCustomerContactPoint;
+  "master.v_customer_list": MasterVCustomerList;
   "master.vehicle": MasterVehicle;
   "master.vehicle_ownership": MasterVehicleOwnership;
   "master.vendor": MasterVendor;
@@ -1623,6 +1669,7 @@ export interface DB {
   "sales.temp_tag": SalesTempTag;
   "sales.title_record": SalesTitleRecord;
   "sales.v_campaign_performance": SalesVCampaignPerformance;
+  "sales.v_deal_list": SalesVDealList;
   "sales.v_inventory_aging": SalesVInventoryAging;
   "sales.v_inventory_kpis": SalesVInventoryKpis;
   "sales.v_inventory_list": SalesVInventoryList;

@@ -182,9 +182,12 @@ export function registerInventoryRoutes(app: FastifyInstance) {
         .leftJoin('platform.app_user as u', 'u.id', 'h.changed_by')
         .select(['h.list_price', 'h.changed_at', sql<string | null>`u.first_name || ' ' || u.last_name`.as('changed_by')])
         .where('h.inventory_unit_id', '=', unit.id).orderBy('h.changed_at', 'desc').execute();
+      // the deal this car is on (open or finalized), for the "Sell this car" / "Open deal" button
+      const deal = (await k.selectFrom('sales.deal').select(['id', 'deal_number', 'status']).where('inventory_unit_id', '=', unit.id)
+        .where('status', 'not in', ['cancelled', 'unwound']).orderBy('created_at', 'desc').executeTakeFirst()) ?? null;
       if (!showCost) {
         const { total_cost: _t, potential_gross: _g, min_price: _m, pack: _p, base_cost: _b, floorplan_amount: _f, ...rest } = unit;
-        return { unit: rest, priceHistory, showCost };
+        return { unit: rest, priceHistory, showCost, deal };
       }
       const [acquisition, costs] = await Promise.all([
         k.selectFrom('sales.inventory_unit as iu')
@@ -198,7 +201,7 @@ export function registerInventoryRoutes(app: FastifyInstance) {
           .select(['c.id', 'c.cost_type', 'c.description', 'c.amount', 'c.posted_at', 'v.name as vendor_name'])
           .where('c.inventory_unit_id', '=', unit.id).orderBy('c.posted_at', 'desc').execute(),
       ]);
-      return { unit, priceHistory, acquisition: acquisition ?? null, costs, showCost };
+      return { unit, priceHistory, acquisition: acquisition ?? null, costs, showCost, deal };
     });
   });
 

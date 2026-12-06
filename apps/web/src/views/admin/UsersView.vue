@@ -55,7 +55,6 @@ async function load() {
     loadError.value = message(err);
   }
 }
-watch(dealershipId, () => { closeForm(); link.value = null; load(); }, { immediate: true });
 
 // ---- invite / edit form ----
 const form = reactive({
@@ -106,6 +105,8 @@ async function submit() {
 // ---- one-time links ----
 const link = ref<(Link & { url: string; who: string }) | null>(null);
 const copied = ref(false);
+// after form and link exist: this runs immediately and uses both
+watch(dealershipId, () => { closeForm(); link.value = null; load(); }, { immediate: true });
 
 function showLink(l: Link, who: string) {
   link.value = { ...l, url: new URL(l.link, location.origin).href, who };

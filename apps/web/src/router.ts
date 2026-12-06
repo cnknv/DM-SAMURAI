@@ -2,7 +2,14 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import { api } from './api';
 import { isOwner, loadMe } from './session';
+import RooftopsView from './views/admin/RooftopsView.vue';
+import RooftopView from './views/rooftops/RooftopView.vue';
 import UsersView from './views/admin/UsersView.vue';
+import CustomersView from './views/customers/CustomersView.vue';
+import CustomerView from './views/customers/CustomerView.vue';
+import DealsView from './views/deals/DealsView.vue';
+import DealView from './views/deals/DealView.vue';
+import NewDealView from './views/deals/NewDealView.vue';
 import InventoryAddView from './views/inventory/InventoryAddView.vue';
 import InventoryListView from './views/inventory/InventoryListView.vue';
 import InventoryUnitView from './views/inventory/InventoryUnitView.vue';
@@ -30,6 +37,14 @@ export const router = createRouter({
     { path: '/inventory', name: 'inventory', component: InventoryListView, meta: { title: 'Inventory' } },
     { path: '/inventory/new', name: 'inventory-add', component: InventoryAddView, meta: { title: 'Add vehicle' } },
     { path: '/inventory/:id', name: 'inventory-unit', component: InventoryUnitView, meta: { title: 'Vehicle' } },
+    { path: '/customers', name: 'customers', component: CustomersView, meta: { title: 'Customers' } },
+    { path: '/customers/new', name: 'customer-add', component: CustomerView, meta: { title: 'Add customer' } },
+    { path: '/customers/:id', name: 'customer', component: CustomerView, meta: { title: 'Customer' } },
+    { path: '/deals', name: 'deals', component: DealsView, meta: { title: 'Deals' } },
+    { path: '/deals/new', name: 'deal-add', component: NewDealView, meta: { title: 'Sell this car' } },
+    { path: '/deals/:id', name: 'deal', component: DealView, meta: { title: 'Deal' } },
+    { path: '/rooftop', name: 'rooftop', component: RooftopView, meta: { title: 'Rooftop', ownersOnly: true } },
+    { path: '/admin/rooftops', name: 'admin-rooftops', component: RooftopsView, meta: { title: 'Rooftops', ownersOnly: true } },
     { path: '/admin/users', name: 'admin-users', component: UsersView, meta: { title: 'Users', ownersOnly: true } },
     { path: '/set-password', name: 'set-password', component: SetPasswordView, meta: { public: true, title: 'Set your password' } },
     { path: '/two-factor', name: 'two-factor', component: TwoFactorView, meta: { title: 'Two-factor sign-in' } },

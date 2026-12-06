@@ -15,7 +15,7 @@ import DsSelect from '../../components/ds/DsSelect.vue';
 import DsTable from '../../components/ds/DsTable.vue';
 import { formatDate, formatInt, formatMoment, formatMoney } from '../../format';
 import AppShell from '../../layouts/AppShell.vue';
-import { dealershipId } from '../../session';
+import { dealershipId, myRoles } from '../../session';
 import VehiclePhotos from './VehiclePhotos.vue';
 import { BUYERS_GUIDE, COST_TYPES, FUEL_TYPES, SOURCE_LABELS, STATUS_LABELS, TITLE_BRANDS, toneBadge, vehicleName, type InventoryRow } from './inventory';
 
@@ -25,7 +25,7 @@ interface Unit extends InventoryRow {
   floorplan_curtailment_due: string | null;
 }
 interface Detail {
-  unit: Unit; showCost: boolean;
+  unit: Unit; showCost: boolean; deal: { id: string; deal_number: string; status: string } | null;
   priceHistory: { list_price: string; changed_at: string; changed_by: string | null }[];
   acquisition?: {
     source: string; purchase_date: string; purchase_price: string; buyer_fee: string; other_fees: string; odometer: number | null;
@@ -58,6 +58,9 @@ async function load() {
 watch(() => [route.params.id, dealershipId.value], load, { immediate: true });
 
 const unit = computed(() => detail.value?.unit);
+const canSell = computed(() => !!unit.value && !detail.value?.deal && !!unit.value.list_price
+  && ['available', 'hold', 'in_recon'].includes(unit.value.status)
+  && myRoles.value.some((r) => ['owner', 'manager', 'office', 'sales', 'f_and_i'].includes(r)));
 const editable = computed(() => !!detail.value?.showCost && !!unit.value && unit.value.status in SETTABLE);
 
 // ---- price & status ----
@@ -173,6 +176,12 @@ async function addCost() {
           <div class="h3 mb-0">{{ unit.list_price ? formatMoney(unit.list_price, true) : 'Not priced' }}</div>
           <div v-if="detail?.showCost && unit.potential_gross" class="small" :class="unit.potential_gross.startsWith('-') ? 'fg-danger' : 'fg-3'">
             {{ formatMoney(unit.potential_gross, true) }} gross
+          </div>
+          <div class="mt-2">
+            <DsButton v-if="canSell" size="sm" @click="$router.push({ name: 'deal-add', query: { unit: unit.id } })">Sell this car</DsButton>
+            <RouterLink v-else-if="detail?.deal" class="small" :to="{ name: 'deal', params: { id: detail.deal.id } }">
+              {{ detail.deal.status === 'finalized' ? 'Sold on' : 'On' }} deal {{ detail.deal.deal_number }} →
+            </RouterLink>
           </div>
         </div>
       </div>

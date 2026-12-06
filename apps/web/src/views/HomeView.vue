@@ -1,12 +1,11 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { api, ApiError } from '../api';
 import DsAlert from '../components/ds/DsAlert.vue';
 import DsButton from '../components/ds/DsButton.vue';
 import DsCard from '../components/ds/DsCard.vue';
-import DsSelect from '../components/ds/DsSelect.vue';
 import AppShell from '../layouts/AppShell.vue';
 import { dealershipId, me } from '../session';
 
@@ -16,8 +15,6 @@ const router = useRouter();
 const dealership = ref<Dealership | null>(null);
 const problem = ref('');
 const loading = ref(false);
-
-const options = computed(() => Object.fromEntries((me.value?.dealerships ?? []).map((d) => [d.id, d.name])));
 
 watch(dealershipId, async (id) => {
   dealership.value = null;
@@ -45,8 +42,6 @@ watch(dealershipId, async (id) => {
       </DsAlert>
 
       <template v-else>
-        <DsSelect v-if="me.dealerships.length > 1" v-model="dealershipId" label="Dealership" :options="options" />
-
         <DsAlert v-if="problem === 'two_factor_required'" theme="warning">
           Your role here needs two-factor sign-in before you can open this dealership's data.
           <div class="mt-3"><DsButton @click="router.push({ name: 'two-factor' })">Set up two-factor</DsButton></div>

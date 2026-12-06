@@ -8,6 +8,7 @@ check, and deletes everything it made, even when a check fails. Your own data is
 ./tests/e2e/users.sh       # invites, roles, last-owner rule, password reset links
 ./tests/e2e/inventory.sh   # buying cars, books, price history, cost visibility by role, VIN lookup
 ./tests/e2e/photos.sh      # upload, upright + metadata stripped, roles, order, delete
+./tests/e2e/deals.sh       # customers, cash + financed deals, sale posted to the books, floorplan payoff
 ```
 
 Sign-in is rate-limited to 5 tries a minute: wait a minute between runs.
