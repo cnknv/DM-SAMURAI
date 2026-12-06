@@ -41,6 +41,9 @@ COPY --from=build /src/db         /app/db
 COPY deploy/docker-entrypoint.sh  /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
+# vehicle photos (a volume in docker-compose.yml); owned by the app user
+RUN mkdir -p /app/data/uploads && chown -R node:node /app/data
+
 # never run as root
 USER node
 EXPOSE 3000

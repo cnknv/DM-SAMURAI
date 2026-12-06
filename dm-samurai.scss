@@ -1,0 +1,300 @@
+// DM Samurai theme for Bootstrap 6 (6.0.0-alpha.2)
+// Compile: sass --load-path=node_modules/bootstrap/scss scss/dm-samurai.scss css/dm-samurai-bootstrap.css
+// then prefix custom properties with --bs- (build.py does this; Bootstrap's own build does it with PostCSS).
+
+$light-surface: #FAF6F7;
+
+@use "bootstrap" with (
+  $enable-gradients: false,
+  $radius: .125rem, // the brand is square: radius-5 = 2px, radius-9 = 4px
+
+  // ---- Brand theme colours (each map needs every key) ----
+  $theme-colors: (
+    "primary": (
+      "base": #DB2228,
+      "fg": light-dark(#B81C22, #FF4A50),
+      "fg-emphasis": light-dark(#671725, #FFC2C4),
+      "bg": #DB2228,
+      "bg-subtle": light-dark(#FBE5E6, #2A1012),
+      "bg-muted": light-dark(#F6C9CB, #3D1418),
+      "border": light-dark(#E8999C, #8F1A1F),
+      "focus-ring": light-dark(#B81C22, #FF4A50),
+      "contrast": #FFFFFF
+    ),
+    "accent": (
+      "base": #671725,
+      "fg": light-dark(#671725, #E68A99),
+      "fg-emphasis": light-dark(#3F0C16, #F6C9D2),
+      "bg": #671725,
+      "bg-subtle": light-dark(#F1E1E6, #24090E),
+      "bg-muted": light-dark(#E6C6CF, #3A0F17),
+      "border": light-dark(#C98A98, #8A2A3A),
+      "focus-ring": light-dark(#671725, #E68A99),
+      "contrast": #F1E1E6
+    ),
+    "success": (
+      "base": #17704A,
+      "fg": light-dark(#17704A, #3DD68C),
+      "fg-emphasis": light-dark(#0C4A30, #A6EECB),
+      "bg": #17704A,
+      "bg-subtle": light-dark(#E3F3EA, #0D2A1C),
+      "bg-muted": light-dark(#C5E8D4, #123B27),
+      "border": light-dark(#8CCBA8, #1F6B45),
+      "focus-ring": light-dark(#17704A, #3DD68C),
+      "contrast": #FFFFFF
+    ),
+    "danger": (
+      "base": #B81C22,
+      "fg": light-dark(#B81C22, #FF4A50),
+      "fg-emphasis": light-dark(#671725, #FFC2C4),
+      "bg": #B81C22,
+      "bg-subtle": light-dark(#FBE5E6, #2A1012),
+      "bg-muted": light-dark(#F6C9CB, #3D1418),
+      "border": light-dark(#E8999C, #8F1A1F),
+      "focus-ring": light-dark(#B81C22, #FF4A50),
+      "contrast": #FFFFFF
+    ),
+    "warning": (
+      "base": #F5B83D,
+      "fg": light-dark(#8C5E00, #F5B83D),
+      "fg-emphasis": light-dark(#5C3D00, #FBD98C),
+      "bg": #F5B83D,
+      "bg-subtle": light-dark(#FDF3DC, #2B2008),
+      "bg-muted": light-dark(#FAE3AE, #3D2D0C),
+      "border": light-dark(#E9C26E, #7A5A14),
+      "focus-ring": light-dark(#8C5E00, #F5B83D),
+      "contrast": #1D1918
+    ),
+    "info": (
+      "base": #1D5FA8,
+      "fg": light-dark(#1D5FA8, #6AA8F0),
+      "fg-emphasis": light-dark(#123D6E, #BBD6F7),
+      "bg": #1D5FA8,
+      "bg-subtle": light-dark(#E3EDF8, #0E1E30),
+      "bg-muted": light-dark(#C3D8F0, #15304D),
+      "border": light-dark(#8DB4E2, #2A5B94),
+      "focus-ring": light-dark(#1D5FA8, #6AA8F0),
+      "contrast": #FFFFFF
+    ),
+    "secondary": (
+      "base": #4C4E4D,
+      "fg": light-dark(#4C4E4D, #959D9A),
+      "fg-emphasis": light-dark(#1D1918, #F1E1E6),
+      "bg": light-dark(#EDE6E8, #4C4E4D),
+      "bg-subtle": light-dark(#F6F1F2, #1D1918),
+      "bg-muted": light-dark(#EDE6E8, #2E2A29),
+      "border": light-dark(#8A8384, #6E6A69),
+      "focus-ring": light-dark(#4C4E4D, #959D9A),
+      "contrast": light-dark(#1D1918, #F1E1E6)
+    ),
+    "inverse": (
+      "base": #1D1918,
+      "fg": light-dark(#1D1918, #F1E1E6),
+      "fg-emphasis": light-dark(#0B0704, #FFFFFF),
+      "bg": light-dark(#1D1918, #F1E1E6),
+      "bg-subtle": light-dark(#EDE6E8, #1D1918),
+      "bg-muted": light-dark(#DED3D5, #2E2A29),
+      "border": light-dark(#8A8384, #959D9A),
+      "focus-ring": light-dark(#1D1918, #F1E1E6),
+      "contrast": light-dark(#F1E1E6, #1D1918)
+    ),
+    "steel": (
+      "base": #959D9A,
+      "fg": light-dark(#4C4E4D, #959D9A),
+      "fg-emphasis": light-dark(#1D1918, #F1E1E6),
+      "bg": #4C4E4D,
+      "bg-subtle": light-dark(#EDEFEE, #1E201F),
+      "bg-muted": light-dark(#D5D9D7, #2C2F2E),
+      "border": light-dark(#959D9A, #6E7472),
+      "focus-ring": light-dark(#4C4E4D, #959D9A),
+      "contrast": #F1E1E6
+    )
+  ),
+
+  // ---- Surfaces, text, borders ----
+  $theme-bgs: (
+    "body": light-dark($light-surface, #0B0704),
+    "1": light-dark(#FFFFFF, #1D1918),
+    "2": light-dark(#F6F1F2, #141110),
+    "3": light-dark(#EDE6E8, #2E2A29),
+    "4": light-dark(#DED3D5, #3A3534)
+  ),
+  $theme-fgs: (
+    "body": light-dark(#1D1918, #F1E1E6),
+    "1": light-dark(#2E2A29, #E6D8DC),
+    "2": light-dark(#4C4E4D, #B8BEBC),
+    "3": light-dark(#5E5A59, #959D9A),
+    "4": light-dark(#8A8384, #6E6A69)
+  ),
+  $theme-borders: (
+    "body": light-dark(#DED3D5, #2E2A29),
+    "muted": light-dark(#E9E1E3, #241F1E),
+    "subtle": light-dark(#F1EBEC, #1D1918),
+    "emphasized": light-dark(#8A8384, #6E6A69)
+  ),
+
+  // ---- Global tokens ----
+  $root-tokens: (
+    --body-font-family: "'Barlow', system-ui, -apple-system, 'Segoe UI', sans-serif",
+    --body-font-size: .9375rem,
+    --font-mono: "'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, monospace",
+    --border-color: light-dark(#DED3D5, #2E2A29),
+    --link-color: light-dark(#B81C22, #FF4A50),
+    --link-hover-color: light-dark(#671725, #FFC2C4),
+    --shadow-color: #0B0704,
+    --focus-ring-width: 2px,
+    --focus-ring-offset: 2px,
+    --btn-input-bg: var(--bg-1),
+    --btn-input-min-height: 2.5rem,
+    --btn-input-padding-x: .875rem,
+    --btn-input-border-radius: 0,
+    --btn-input-sm-min-height: 2rem,
+    --btn-input-sm-border-radius: 0,
+    --btn-input-lg-border-radius: 0,
+    --btn-input-xs-border-radius: 0,
+    --control-checked-bg: #DB2228,
+    --control-active-bg: #DB2228
+  ),
+  $type-tokens: (
+    --heading-font-family: "'Chakra Petch', 'Arial Narrow', system-ui, sans-serif",
+    --heading-line-height: 1.15
+  ),
+  $card-tokens: (
+    --card-bg: var(--bg-1),
+    --card-border-radius: 0
+  ),
+  $table-tokens: (
+    --table-bg: var(--bg-1),
+    --table-cell-padding-y: .75rem,
+    --table-cell-padding-x: 1.25rem,
+    --table-cell-vertical-align: middle
+  )
+);
+
+// ---------------------------------------------------------------------------
+// DM Samurai brand layer — sits in Bootstrap's own "custom" cascade layer,
+// so utilities still win.
+// ---------------------------------------------------------------------------
+@layer custom {
+  :root {
+    --dms-font-display: "Chakra Petch", "Arial Narrow", system-ui, sans-serif;
+    --dms-chamfer-sm: 6px;
+    --dms-chamfer-md: 12px;
+    --dms-chamfer-lg: 24px;
+    --dms-crimson: #DB2228;
+    --dms-oxblood: #671725;
+    --dms-black: #0B0704;
+    --dms-charcoal: #1D1918;
+    --dms-steel: #959D9A;
+    --dms-gunmetal: #4C4E4D;
+    --dms-blush: #F1E1E6;
+  }
+
+  // Light is the product default even when the OS is dark; opt in with data-bs-theme="dark".
+  :root:not([data-bs-theme]) { color-scheme: light; }
+
+  body { font-variant-numeric: tabular-nums; }
+  h1, h2, h3, .h1, .h2, .h3 { font-weight: 700; }
+  h4, h5, h6, .h4, .h5, .h6 { font-weight: 600; }
+
+  // ---- Buttons: chamfered, uppercase display face ----
+  .btn, .btn-solid, .btn-outline, .btn-subtle, .btn-text, .btn-styled {
+    font-family: var(--dms-font-display);
+    font-weight: 700;
+    font-size: .8125rem;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    clip-path: polygon(var(--dms-chamfer-sm) 0, 100% 0, 100% calc(100% - var(--dms-chamfer-sm)), calc(100% - var(--dms-chamfer-sm)) 100%, 0 100%, 0 var(--dms-chamfer-sm));
+    &:focus-visible { clip-path: none; }
+  }
+  .btn-link, .btn-icon, .btn-close { clip-path: none; text-transform: none; letter-spacing: 0; font-family: inherit; }
+  .btn-solid.theme-primary:hover { background-color: var(--dms-oxblood); border-color: var(--dms-oxblood); }
+
+  // ---- Badges ----
+  .badge {
+    font-family: var(--dms-font-display);
+    font-weight: 700;
+    font-size: .6875rem;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    border-radius: 0;
+    clip-path: polygon(4px 0, 100% 0, 100% calc(100% - 4px), calc(100% - 4px) 100%, 0 100%, 0 4px);
+  }
+
+  // ---- Labels, table headers, card headers ----
+  .form-label, .table > thead th, .card-header, .dialog-title, .drawer-title, .menu-header {
+    font-family: var(--dms-font-display);
+  }
+  .form-label, .table > thead th {
+    font-size: .75rem;
+    font-weight: 600;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    color: var(--fg-3);
+  }
+  .table > thead th { background-color: var(--bg-2); white-space: nowrap; }
+  .table > tbody > tr.selected > :first-child { box-shadow: inset 3px 0 0 var(--dms-crimson); }
+  .table td.wrap, .table th.wrap { white-space: normal; }
+
+  // ---- Cards: cut bottom-right corner ----
+  .card-cut { clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--dms-chamfer-md)), calc(100% - var(--dms-chamfer-md)) 100%, 0 100%); }
+
+  // ---- Stepper (deal / RO stages) ----
+  .stepper { --stepper-active-bg: var(--dms-crimson); --stepper-font-size: .8125rem; }
+
+  // ---- Identifiers: VIN, stock, RO, deal numbers ----
+  .font-mono, .id { font-family: var(--font-mono); font-weight: 500; font-size: .8125rem; letter-spacing: .02em; }
+
+  // ---- Display type ----
+  .font-display { font-family: var(--dms-font-display); }
+  .display-lean { font-family: var(--dms-font-display); font-style: italic; font-weight: 700; }
+
+  // ---- Form fields: don't stretch to the height of a neighbouring field ----
+  .form-field { align-content: start; }
+
+  // ---- KPI tile ----
+  .kpi {
+    height: 100%;
+    background: var(--bg-1);
+    border: 1px solid var(--border-color);
+    border-top: 3px solid var(--dms-crimson);
+    padding: 1rem;
+    clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--dms-chamfer-md)), calc(100% - var(--dms-chamfer-md)) 100%, 0 100%);
+  }
+  .kpi-label { font-family: var(--dms-font-display); font-weight: 600; font-size: .75rem; line-height: 1rem; letter-spacing: .06em; text-transform: uppercase; color: var(--fg-3); }
+  .kpi-value { font-family: var(--dms-font-display); font-weight: 700; font-size: 2rem; line-height: 2.25rem; margin-top: .5rem; color: var(--fg-body); }
+  .kpi-delta { font-size: .8125rem; font-weight: 600; margin-top: .25rem; }
+  .kpi-delta.good { color: var(--success-fg); }
+  .kpi-delta.bad { color: var(--danger-fg); }
+  .kpi-delta small { color: var(--fg-3); font-weight: 400; font-size: inherit; }
+
+  // ---- Vehicle card ----
+  .vehicle-card .card-img-top { aspect-ratio: 4 / 3; object-fit: cover; background: var(--bg-3); }
+  .vehicle-card .vehicle-photo-empty { aspect-ratio: 4 / 3; display: flex; align-items: center; justify-content: center; background: var(--bg-3); color: var(--fg-3); font-size: .8125rem; }
+  .vehicle-card .card-title { font-family: var(--dms-font-display); font-weight: 700; font-size: 1.125rem; margin-bottom: 0; }
+  .vehicle-meta { display: grid; grid-template-columns: auto 1fr; gap: 2px .75rem; margin: .75rem 0; font-size: .8125rem; }
+  .vehicle-meta dt { color: var(--fg-3); font-weight: 400; }
+  .vehicle-meta dd { margin: 0; }
+  .vehicle-price { font-family: var(--dms-font-display); font-weight: 700; font-size: 1.5rem; border-top: 1px solid var(--border-color); padding-top: .75rem; }
+
+  // ---- App shell: left sidebar ----
+  .app-shell { display: grid; grid-template-columns: 220px minmax(0, 1fr); min-height: 100vh; }
+  .app-sidebar { background: var(--dms-gunmetal); color: var(--dms-blush); padding: 1rem 0; display: flex; flex-direction: column; gap: 2px; }
+  [data-bs-theme="dark"] .app-sidebar, [data-bs-theme="dark"].app-sidebar { background: var(--bg-1); color: var(--fg-body); }
+  .app-sidebar a, .app-sidebar button { color: inherit; }
+  .app-sidebar-brand { text-decoration: none; display: flex; align-items: center; gap: .5rem; padding: 0 1rem 1rem; font-family: var(--dms-font-display); font-weight: 700; font-size: 1rem; }
+  .app-sidebar-brand img { width: 32px; height: auto; }
+  .app-sidebar .nav-link { color: inherit; padding: .5rem 1rem; font-weight: 500; opacity: .85; border-radius: 0; }
+  .app-sidebar .nav-link:hover { opacity: 1; background: rgb(0 0 0 / .15); }
+  .app-sidebar .nav-link.active, .app-sidebar .nav-link[aria-current="page"] { opacity: 1; background: rgb(0 0 0 / .2); box-shadow: inset 3px 0 0 var(--dms-crimson); }
+  .app-main { padding: 2rem; min-width: 0; }
+  @media (max-width: 767.98px) {
+    .app-shell { grid-template-columns: 1fr; }
+    .app-sidebar { flex-direction: row; overflow-x: auto; }
+    .app-sidebar-brand { padding-bottom: 0; }
+    .app-main { padding: 1rem; }
+  }
+
+  // ---- Marketing: oxblood-over-crimson hard split ----
+  .bg-split { background: linear-gradient(176deg, var(--dms-oxblood) 0 50%, var(--dms-crimson) 50% 100%); color: #FFFFFF; }
+}

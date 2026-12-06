@@ -1,0 +1,42 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<script setup lang="ts">
+import { useId } from 'vue';
+
+const model = defineModel<string>({ default: '' });
+defineProps<{
+  label: string;
+  type?: 'text' | 'email' | 'password';
+  error?: string;
+  hint?: string;
+  autocomplete?: string;
+  inputmode?: 'text' | 'numeric' | 'decimal' | 'email';
+  placeholder?: string;
+  required?: boolean;
+  readonly?: boolean;
+  maxlength?: number;
+}>();
+const id = useId();
+</script>
+
+<template>
+  <div class="form-field">
+    <label :for="id" class="form-label">{{ label }}</label>
+    <input
+      :id="id"
+      v-model="model"
+      class="form-control"
+      :class="{ 'is-invalid': error }"
+      :type="type ?? 'text'"
+      :autocomplete="autocomplete"
+      :inputmode="inputmode"
+      :required="required"
+      :readonly="readonly"
+      :maxlength="maxlength"
+      :placeholder="placeholder"
+      :aria-invalid="error ? true : undefined"
+      :aria-describedby="error || hint ? `${id}-msg` : undefined"
+    />
+    <div v-if="error" :id="`${id}-msg`" class="invalid-feedback d-block">{{ error }}</div>
+    <div v-else-if="hint" :id="`${id}-msg`" class="form-text">{{ hint }}</div>
+  </div>
+</template>

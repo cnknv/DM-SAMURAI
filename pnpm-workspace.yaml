@@ -8,3 +8,7 @@ injectWorkspacePackages: true
 # only sass's optional file watcher wants a build script; we don't need it
 allowBuilds:
   '@parcel/watcher': false
+
+# keep the injected copies of @dmsamurai/shared in step with its build output during development
+syncInjectedDepsAfterScripts:
+  - build

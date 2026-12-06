@@ -10,10 +10,18 @@
     "typecheck": "vue-tsc --noEmit"
   },
   "dependencies": {
+    "@dmsamurai/shared": "workspace:*",
+    "@fontsource/barlow": "^5.3.0",
+    "@fontsource/chakra-petch": "^5.3.0",
+    "@fontsource/ibm-plex-mono": "^5.3.0",
+    "better-auth": "1.7.29",
     "bootstrap": "6.0.0-alpha.2",
-    "vue": "^3.5.47"
+    "qrcode": "^1.5.4",
+    "vue": "^3.5.47",
+    "vue-router": "^5.6.1"
   },
   "devDependencies": {
+    "@types/qrcode": "^1.5.6",
     "@vitejs/plugin-vue": "^6.1.1",
     "sass": "^1.108.2",
     "typescript": "~6.0.3",

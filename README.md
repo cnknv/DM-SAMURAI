@@ -23,11 +23,13 @@ SSNs and the passphrase for your backups. Without it, that data can't be recover
 
 ## Backups
 
-An encrypted backup of the database is written to `./backups` every night (kept 14 days).
+An encrypted backup of the database is written to `./backups` every night (kept 14 days), plus an
+encrypted archive of vehicle photos (kept 3 days, since each one holds every photo).
 Copy that folder off the server regularly. To restore:
 
 ```bash
-./deploy/backup/restore.sh backups/dmsamurai-YYYYMMDD-HHMMSS.dump.enc
+./deploy/backup/restore.sh backups/dmsamurai-YYYYMMDD-HHMMSS.dump.enc          # database
+./deploy/backup/restore.sh backups/dmsamurai-photos-YYYYMMDD-HHMMSS.tar.enc    # photos
 ```
 
 ## Upgrading

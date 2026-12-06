@@ -10,9 +10,8 @@ cloud vendor.** Every outside service (QuickBooks, SMS, email, payments, VIN dec
 the app must install, start and be usable with none of them configured.
 
 **License: AGPL-3.0-or-later** (`LICENSE`). Every source file starts with
-`// SPDX-License-Identifier: AGPL-3.0-or-later`. AGPL section 13: the app footer must show a
-"Source code" link to the running version's source (`DS_SOURCE_URL`, defaulting to the official repo)
-so anyone using a modified hosted copy can get its code. Don't add dependencies whose licenses are
+`// SPDX-License-Identifier: AGPL-3.0-or-later`. AGPL section 13: the source URL (`DS_SOURCE_URL`, defaulting to
+the official repo) is served at `GET /api/meta`; the UI shows no "Source code" link (owner's decision). Don't add dependencies whose licenses are
 incompatible with AGPL-3.0 (no proprietary or "non-commercial" packages).
 
 ## Stack

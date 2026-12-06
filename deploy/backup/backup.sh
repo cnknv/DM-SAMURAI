@@ -5,6 +5,8 @@ set -eu
 
 : "${BACKUP_PASSPHRASE:?BACKUP_PASSPHRASE is not set}"
 KEEP_DAYS="${BACKUP_KEEP_DAYS:-14}"
+# photos are big and rarely change: fewer copies (each night's archive holds all of them)
+KEEP_PHOTO_DAYS="${BACKUP_KEEP_PHOTO_DAYS:-3}"
 HOUR="${BACKUP_HOUR:-2}"
 
 command -v openssl >/dev/null 2>&1 || apk add --no-cache openssl >/dev/null
@@ -24,6 +26,20 @@ backup_now() {
     echo "backup: FAILED" >&2
   fi
   find /backups -name 'dmsamurai-*.dump.enc' -mtime +"$KEEP_DAYS" -delete
+
+  # vehicle photos (the uploads volume), same encryption
+  if [ -n "$(ls -A /uploads 2>/dev/null)" ]; then
+    pout="/backups/dmsamurai-photos-$stamp.tar.enc"
+    if tar -C /uploads -cf - . | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+          -pass env:BACKUP_PASSPHRASE -out "$pout.partial"; then
+      mv "$pout.partial" "$pout"
+      echo "backup: photos done ($(du -h "$pout" | cut -f1))"
+    else
+      rm -f "$pout.partial"
+      echo "backup: photos FAILED" >&2
+    fi
+  fi
+  find /backups -name 'dmsamurai-photos-*.tar.enc' -mtime +"$KEEP_PHOTO_DAYS" -delete
 }
 
 mkdir -p /backups
