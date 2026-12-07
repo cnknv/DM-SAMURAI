@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- Start a deal on a car (/deals/new?unit=…): pick the buyer, or add them, and how they're paying. -->
+<!-- Start a deal (/deals/new, or ?unit=… from a car's page): pick the car, the buyer (or add them), and how they're paying. -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -9,6 +9,7 @@ import DsButton from '../../components/ds/DsButton.vue';
 import DsCard from '../../components/ds/DsCard.vue';
 import DsSearch from '../../components/ds/DsSearch.vue';
 import DsSelect from '../../components/ds/DsSelect.vue';
+import DsTabs from '../../components/ds/DsTabs.vue';
 import { formatMoney } from '../../format';
 import AppShell from '../../layouts/AppShell.vue';
 import { dealershipId } from '../../session';
@@ -21,7 +22,7 @@ const router = useRouter();
 const unitId = computed(() => (typeof route.query.unit === 'string' ? route.query.unit : ''));
 const unit = ref<InventoryRow | null>(null);
 const dealType = ref('cash');
-const mode = ref<'find' | 'new'>('find');
+const mode = ref<keyof typeof MODES>('lead'); // pick a lead, pick an existing customer, or add a new lead
 const search = ref('');
 const matches = ref<CustomerListRow[]>([]);
 const buyer = ref<CustomerListRow | null>(null);
@@ -30,9 +31,28 @@ const errors = ref<Record<string, string>>({});
 const error = ref('');
 const busy = ref(false);
 
+// cars that can go on a deal (the API enforces the same: sellable status and a list price); a car on a deal is pending_sale
+const cars = ref<Record<string, string>>({});
+const carId = ref('');
+watch(carId, (id) => id && void router.replace({ query: { unit: id } }));
+async function loadCars() {
+  try {
+    // shortcut: the first 100 cars in stock; add a search when lots outgrow that
+    const res = await api<{ rows: InventoryRow[] }>('/api/inventory?pageSize=100', { dealershipId: dealershipId.value });
+    cars.value = Object.fromEntries(res.rows.filter((u) => ['available', 'hold', 'in_recon'].includes(u.status) && u.list_price)
+      .map((u) => [u.id, `${vehicleName(u)} · #${u.stock_number} · ${formatMoney(u.list_price, true)}`]));
+  } catch {
+    error.value = "Couldn't load the cars.";
+  }
+}
+
 watch(unitId, async (id) => {
   unit.value = null;
-  if (!id) return;
+  if (!id) {
+    carId.value = '';
+    await loadCars();
+    return;
+  }
   try {
     unit.value = (await api<{ unit: InventoryRow }>(`/api/inventory/${id}`, { dealershipId: dealershipId.value })).unit;
   } catch {
@@ -40,15 +60,19 @@ watch(unitId, async (id) => {
   }
 }, { immediate: true });
 
+const MODES = { lead: 'Lead', customer: 'Existing customer', new: 'New lead' } as const;
+watch(mode, () => { buyer.value = null; });
+
 let timer: ReturnType<typeof setTimeout> | undefined;
-watch(search, (q) => {
+watch([search, mode], ([q]) => {
   clearTimeout(timer);
+  if (mode.value === 'new') return;
   if (q.trim().length < 2) {
     matches.value = [];
     return;
   }
   timer = setTimeout(async () => {
-    const res = await api<{ rows: CustomerListRow[] }>(`/api/customers?pageSize=8&q=${encodeURIComponent(q.trim())}`, { dealershipId: dealershipId.value });
+    const res = await api<{ rows: CustomerListRow[] }>(`/api/customers?kind=${mode.value}&pageSize=8&q=${encodeURIComponent(q.trim())}`, { dealershipId: dealershipId.value });
     matches.value = res.rows;
   }, 250);
 });
@@ -62,8 +86,8 @@ const MESSAGES: Record<string, string> = {
 async function start() {
   errors.value = {};
   error.value = '';
-  if (mode.value === 'find' && !buyer.value) {
-    error.value = 'Pick the buyer, or add a new customer.';
+  if (mode.value !== 'new' && !buyer.value) {
+    error.value = 'Pick the buyer, or add them as a new lead.';
     return;
   }
   busy.value = true;
@@ -72,7 +96,7 @@ async function start() {
       dealershipId: dealershipId.value,
       body: {
         inventoryUnitId: unitId.value, dealType: dealType.value,
-        ...(mode.value === 'find' ? { buyerId: buyer.value!.id } : { newBuyer: customerBody(newBuyer.value) }),
+        ...(mode.value !== 'new' ? { buyerId: buyer.value!.id } : { newBuyer: customerBody(newBuyer.value) }),
       },
     });
     await router.push({ name: 'deal', params: { id: res.id } });
@@ -91,21 +115,21 @@ async function start() {
     <div class="mb-4">
       <RouterLink v-if="unitId" :to="{ name: 'inventory-unit', params: { id: unitId } }" class="small">← Back to the car</RouterLink>
     </div>
-    <h1 class="h2 mb-1">Sell this car</h1>
+    <h1 class="h2 mb-1">{{ unitId ? 'Sell this car' : 'Start a deal' }}</h1>
     <p v-if="unit" class="fg-3 mb-6">
       {{ vehicleName(unit) }} · <span class="id">#{{ unit.stock_number }}</span> · {{ unit.list_price ? formatMoney(unit.list_price, true) : 'not priced' }}
     </p>
-    <DsAlert v-if="!unitId">Open a car in Inventory and choose "Sell this car".</DsAlert>
+    <div v-if="!unitId" class="vstack gap-3 mt-4" style="max-width: 40rem">
+      <DsSelect v-model="carId" label="Car" placeholder="Pick the car they're buying" :options="cars" />
+      <p v-if="!Object.keys(cars).length" class="small fg-3 mb-0">No cars ready to sell: a car needs a list price, and it can't be in transit or already on a deal.</p>
+      <DsAlert v-if="error">{{ error }}</DsAlert>
+    </div>
 
     <form v-else class="vstack gap-4" style="max-width: 56rem" @submit.prevent="start">
       <DsCard title="Buyer">
-        <div class="vstack gap-4">
-          <div class="d-flex gap-2" role="group" aria-label="Buyer">
-            <DsButton :variant="mode === 'find' ? 'subtle' : 'text'" theme="secondary" size="sm" @click="mode = 'find'">Existing customer</DsButton>
-            <DsButton :variant="mode === 'new' ? 'subtle' : 'text'" theme="secondary" size="sm" @click="mode = 'new'">New customer</DsButton>
-          </div>
-
-          <template v-if="mode === 'find'">
+        <DsTabs v-model="mode" :tabs="MODES" label="Buyer">
+          <div class="vstack gap-4">
+          <template v-if="mode !== 'new'">
             <div v-if="buyer" class="d-flex flex-wrap align-items-center gap-3">
               <strong>{{ buyer.display_name }}</strong>
               <span class="fg-3">{{ [showPhone(buyer.phone), buyer.email, buyer.city].filter(Boolean).join(' · ') }}</span>
@@ -113,7 +137,7 @@ async function start() {
             </div>
             <template v-else>
               <div style="max-width: 360px">
-                <DsSearch v-model="search" label="Find the customer" placeholder="Name, phone or email" />
+                <DsSearch v-model="search" :label="mode === 'lead' ? 'Find the lead' : 'Find the customer'" placeholder="Name, phone or email" />
               </div>
               <ul v-if="matches.length" class="list-unstyled vstack gap-1 mb-0">
                 <li v-for="m in matches" :key="m.id">
@@ -123,12 +147,13 @@ async function start() {
                 </li>
               </ul>
               <p v-else-if="search.trim().length >= 2" class="small fg-3 mb-0">
-                No match. <DsButton variant="link" size="sm" @click="mode = 'new'">Add them as a new customer</DsButton>
+                No {{ mode === 'lead' ? 'lead' : 'customer' }} matches. <DsButton variant="link" size="sm" @click="mode = 'new'">Add them as a new lead</DsButton>
               </p>
             </template>
           </template>
           <CustomerFields v-else v-model="newBuyer" :errors="errors" compact />
-        </div>
+          </div>
+        </DsTabs>
       </DsCard>
 
       <DsCard title="Payment">

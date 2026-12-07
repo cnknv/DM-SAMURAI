@@ -82,7 +82,7 @@ async function add() {
           <h1 class="h2 mb-1">Rooftops</h1>
           <p class="fg-3 mb-0">Every location in your dealer group. Pick one in the header to work there.</p>
         </div>
-        <DsButton v-if="!adding" @click="adding = true">Add rooftop</DsButton>
+        <DsButton v-if="!adding" icon="add" @click="adding = true">Add rooftop</DsButton>
       </div>
 
       <DsAlert v-if="error">{{ error }}</DsAlert>

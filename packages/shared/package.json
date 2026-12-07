@@ -12,7 +12,9 @@
     "./deal": "./dist/deal.js",
     "./us": "./dist/us.js",
     "./vin": "./dist/vin.js",
-    "./db-types": "./dist/db-types.js"
+    "./db-types": "./dist/db-types.js",
+    "./providers": "./dist/providers.js",
+    "./comm": "./dist/comm.js"
   },
   "files": [
     "dist"

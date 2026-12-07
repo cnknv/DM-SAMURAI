@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- Rooftop (owners): the selected dealership's details, and the doc fee and tax rate new deals start with. -->
+<!-- Rooftop (owners): the selected rooftop's details, and the doc fee and tax rate new deals start with. -->
 <script setup lang="ts">
 import { formatPhone } from '@dmsamurai/shared/phone';
 import { US_STATES, US_TIME_ZONES } from '@dmsamurai/shared/us';
@@ -83,7 +83,7 @@ async function save() {
     <DsAlert v-if="error && !loaded">{{ error }}</DsAlert>
 
     <form v-else-if="loaded" class="vstack gap-4" style="max-width: 56rem" @submit.prevent="save">
-      <DsCard title="Dealership">
+      <DsCard title="Rooftop">
         <div class="vstack gap-4">
           <div class="grid gap-4 md:grid-cols-2">
             <DsInput v-model="f.name" label="Name" hint="Shown in the app and to customers" :maxlength="100" :error="errors.name" required />

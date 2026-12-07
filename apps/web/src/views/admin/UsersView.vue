@@ -19,7 +19,7 @@ interface User {
   hasLogin: boolean; twoFactorEnabled: boolean; roles: string[]; isYou: boolean;
   [key: string]: unknown;
 }
-interface Link { link: string; purpose: 'invite' | 'reset'; expiresInHours: number }
+interface Link { link: string; purpose: 'invite' | 'reset'; expiresInHours: number; emailed: boolean }
 
 const MESSAGES: Record<string, string> = {
   email_taken: 'Someone already uses that email.',
@@ -141,7 +141,7 @@ async function copy() {
           <h1 class="h2 mb-1">Users</h1>
           <p class="fg-3 mb-0">Roles are for <strong>{{ dealershipName }}</strong>. Names and active status apply to every rooftop.</p>
         </div>
-        <DsButton v-if="form.mode !== 'invite'" @click="openInvite">Invite user</DsButton>
+        <DsButton v-if="form.mode !== 'invite'" icon="add" @click="openInvite">Invite user</DsButton>
       </div>
 
       <DsAlert v-if="loadError">{{ loadError }}</DsAlert>
@@ -149,7 +149,8 @@ async function copy() {
       <DsCard v-if="link" cut :title="link.purpose === 'invite' ? 'Invite link' : 'Password reset link'">
         <div class="vstack gap-3">
           <p class="mb-0">
-            Give this link to <strong>{{ link.who }}</strong> (text it, or print it). It works once, for
+            <template v-if="link.emailed">We're emailing this link to <strong>{{ link.who }}</strong>. You can also give it to them yourself.</template>
+            <template v-else>Give this link to <strong>{{ link.who }}</strong> (text it, or print it).</template> It works once, for
             {{ link.expiresInHours >= 48 ? `${link.expiresInHours / 24} days` : `${link.expiresInHours} hours` }},
             and it's only shown now.
             <template v-if="link.purpose === 'reset'">Their old password stops working once they set a new one, and they're signed out everywhere.</template>
@@ -173,7 +174,7 @@ async function copy() {
             label="Work email"
             type="email"
             :readonly="form.mode === 'edit'"
-            :hint="form.mode === 'invite' ? 'They sign in with this. No email is sent: you get a link to give them.' : undefined"
+            :hint="form.mode === 'invite' ? 'They sign in with this. You get a link to give them, and it is emailed to them if email is set up (Admin → Integrations).' : undefined"
             required
           />
           <fieldset class="vstack gap-2">

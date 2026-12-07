@@ -391,7 +391,7 @@ const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0'
           <DsAlert v-if="notice" theme="success">{{ notice }}</DsAlert>
           <div v-if="canEdit" class="d-flex flex-wrap gap-2">
             <DsButton type="submit" :loading="busy" :disabled="!dirty">Save</DsButton>
-            <DsButton variant="text" theme="danger" :disabled="busy" @click="cancelDeal">Cancel deal</DsButton>
+            <DsButton variant="text" theme="danger" icon="cancel" :disabled="busy" @click="cancelDeal">Cancel deal</DsButton>
           </div>
         </form>
 
@@ -442,7 +442,7 @@ const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0'
                 Floored with {{ detail.unit.floorplan_lender }}: the {{ formatMoney(detail.unit.floorplan_amount) }} payoff is recorded from the bank.
               </p>
               <p v-if="dirty" class="small fg-3 mb-0">Save your changes first.</p>
-              <DsButton v-if="detail.canFinalize" :disabled="busy || dirty || detail.missing.length > 0" :loading="busy" @click="finalize">Finalize deal</DsButton>
+              <DsButton v-if="detail.canFinalize" icon="finalize" :disabled="busy || dirty || detail.missing.length > 0" :loading="busy" @click="finalize">Finalize deal</DsButton>
               <p v-else class="small fg-3 mb-0">A manager finalizes the deal.</p>
             </div>
           </DsCard>

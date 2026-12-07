@@ -69,15 +69,15 @@ const chartLabel = computed(() => `Cars sold per month, last 12 months: ${(sales
       <h1 class="h2 mb-2">Hello, {{ me?.user.name }}</h1>
 
       <DsAlert v-if="!me?.dealerships.length" theme="warning">
-        Your account isn't linked to a dealership yet. Ask the owner to give you a role.
+        Your account isn't linked to a rooftop yet. Ask the owner to give you a role.
       </DsAlert>
 
       <template v-else>
         <DsAlert v-if="problem === 'two_factor_required'" theme="warning">
-          Your role here needs two-factor sign-in before you can open this dealership's data.
+          Your role here needs two-factor sign-in before you can open this rooftop's data.
           <div class="mt-3"><DsButton @click="router.push({ name: 'two-factor' })">Set up two-factor</DsButton></div>
         </DsAlert>
-        <DsAlert v-else-if="problem">Couldn't open this dealership ({{ problem }}).</DsAlert>
+        <DsAlert v-else-if="problem">Couldn't open this rooftop ({{ problem }}).</DsAlert>
 
         <p v-if="loading" class="fg-3">Loading…</p>
 

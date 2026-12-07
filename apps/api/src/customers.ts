@@ -9,7 +9,7 @@ import { sql, type Kysely } from 'kysely';
 import type { DB } from '@dmsamurai/shared/db-types';
 import { z } from 'zod';
 import { kysely } from './kysely.js';
-import { HttpError, inDealership } from './tenant.js';
+import { HttpError, inDealership, type Staff } from './tenant.js';
 import { badInput } from './validate.js';
 
 const UUID = z.guid();
@@ -17,6 +17,7 @@ const text = (max: number) => z.string().trim().max(max);
 const optionalText = (max: number) => text(max).transform((v) => v || null).nullable().optional();
 
 const ListQuery = z.object({
+  kind: z.enum(['customer', 'lead']).optional(),   // none: everyone (the deal desk's buyer search)
   q: z.string().trim().max(100).optional(),
   page: z.coerce.number().int().min(1).max(10_000).default(1),
   pageSize: z.coerce.number().int().min(5).max(100).default(25),
@@ -96,10 +97,11 @@ export function registerCustomerRoutes(app: FastifyInstance) {
   app.get('/api/customers', async (req, reply) => {
     const parsed = ListQuery.safeParse(req.query);
     if (!parsed.success) return badInput(reply, parsed.error);
-    const { q, page, pageSize } = parsed.data;
+    const { kind, q, page, pageSize } = parsed.data;
     return inDealership(req, async (db) => {
       const k = kysely(db);
       let query = k.selectFrom('master.v_customer_list');
+      if (kind) query = query.where('is_customer', '=', kind === 'customer');
       if (q) {
         const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
         const digits = q.replace(/\D/g, '');
@@ -122,18 +124,22 @@ export function registerCustomerRoutes(app: FastifyInstance) {
       const k = kysely(db);
       const customer = await k.selectFrom('master.customer').selectAll().where('id', '=', req.params.id).executeTakeFirst();
       if (!customer) throw new HttpError(404, 'not_found');
-      const [points, address, deals] = await Promise.all([
+      const [points, address, deals, lead, kind] = await Promise.all([
         k.selectFrom('master.customer_contact_point').select(['channel', 'value']).where('customer_id', '=', customer.id)
           .where('is_primary', '=', true).execute(),
         k.selectFrom('master.customer_address').selectAll().where('customer_id', '=', customer.id).where('is_primary', '=', true)
           .executeTakeFirst(),
         k.selectFrom('sales.v_deal_list').select(['id', 'deal_number', 'deal_type', 'status', 'contract_date', 'stock_number',
           'model_year', 'make', 'model', 'trim', 'selling_price']).where('buyer_id', '=', customer.id).orderBy('created_at', 'desc').execute(),
+        latestLead(k, customer.id),
+        k.selectFrom('master.v_customer_list').select(['is_customer', 'interested_in']).where('id', '=', customer.id).executeTakeFirst(),
       ]);
       const phone = points.find((p) => p.channel !== 'email');
       return {
         customer, phone: phone?.value ?? null, phoneType: phone?.channel ?? 'mobile',
         email: points.find((p) => p.channel === 'email')?.value ?? null, address: address ?? null, deals,
+        isCustomer: !!kind?.is_customer, lead: lead ? { ...lead, interested_in: kind?.interested_in ?? null } : null,
+        interests: lead ? await interestsOf(k, lead.id) : [],
       };
     });
   });
@@ -157,4 +163,135 @@ export function registerCustomerRoutes(app: FastifyInstance) {
       return { ok: true };
     });
   });
+
+  // a new lead: the person and what they're interested in, in one go
+  app.post('/api/leads', async (req, reply) => {
+    const parsed = z.object({ customer: CustomerInput, lead: LeadInput }).safeParse(req.body);
+    if (!parsed.success) return badInput(reply, parsed.error);
+    const { customer, lead } = parsed.data;
+    return inDealership(req, async (db, staff) => {
+      const k = kysely(db);
+      await checkUnit(k, lead.inventoryUnitId);
+      const created = await createCustomer(k, staff.dealershipId, customer);
+      await k.updateTable('master.customer').set({ source: lead.source }).where('id', '=', created.id).execute();
+      const { id: leadId } = await k.insertInto('sales.lead').values({
+        dealership_id: staff.dealershipId, customer_id: created.id, source: lead.source,
+        wants_financing: lead.wantsFinancing ?? null, assigned_user_id: staff.appUserId,
+        appointment_at: lead.appointmentAt ?? null, status: lead.appointmentAt ? 'appointment' : 'new',
+      }).returning('id').executeTakeFirstOrThrow();
+      if (lead.inventoryUnitId) await addInterest(k, staff, leadId, lead.inventoryUnitId);
+      return created;
+    });
+  });
+
+  // move a person's lead along: contacted, visit scheduled, visited (→ customer), lost. Starts one if they have none.
+  app.post<{ Params: { id: string } }>('/api/customers/:id/lead', async (req, reply) => {
+    if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
+    const parsed = LeadUpdate.safeParse(req.body);
+    if (!parsed.success) return badInput(reply, parsed.error);
+    const v = parsed.data;
+    return inDealership(req, async (db, staff) => {
+      const k = kysely(db);
+      const person = await k.selectFrom('master.customer').select('id').where('id', '=', req.params.id).executeTakeFirst();
+      if (!person) throw new HttpError(404, 'not_found');
+      const set = {
+        status: v.status,
+        ...(v.appointmentAt !== undefined && { appointment_at: v.appointmentAt }),
+        lost_reason: v.status === 'lost' ? v.lostReason ?? null : null,
+      };
+      const open = await latestLead(k, person.id);
+      if (open && open.status !== 'sold') {
+        await k.updateTable('sales.lead').set({
+          ...set, first_response_at: open.first_response_at ?? (v.status === 'new' ? null : sql`now()`),
+        }).where('id', '=', open.id).execute();
+      } else {
+        await k.insertInto('sales.lead').values({
+          dealership_id: staff.dealershipId, customer_id: person.id, source: 'walk_in', assigned_user_id: staff.appUserId, ...set,
+        }).execute();
+      }
+      return { ok: true };
+    });
+  });
+
+  // cars a person is interested in: on their latest lead, which is started if they have none
+  app.post<{ Params: { id: string } }>('/api/customers/:id/interests', async (req, reply) => {
+    if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
+    const parsed = z.object({ inventoryUnitId: UUID }).safeParse(req.body);
+    if (!parsed.success) return badInput(reply, parsed.error);
+    return inDealership(req, async (db, staff) => {
+      const k = kysely(db);
+      const person = await k.selectFrom('master.customer').select('id').where('id', '=', req.params.id).executeTakeFirst();
+      if (!person) throw new HttpError(404, 'not_found');
+      const lead = await latestLead(k, person.id)
+        ?? await k.insertInto('sales.lead').values({ dealership_id: staff.dealershipId, customer_id: person.id, source: 'walk_in',
+          assigned_user_id: staff.appUserId }).returning(['id']).executeTakeFirstOrThrow();
+      await addInterest(k, staff, lead.id, parsed.data.inventoryUnitId);
+      return { ok: true };
+    });
+  });
+
+  app.post<{ Params: { id: string; unitId: string } }>('/api/customers/:id/interests/:unitId/delete', (req) => {
+    if (!UUID.safeParse(req.params.id).success || !UUID.safeParse(req.params.unitId).success) throw new HttpError(404, 'not_found');
+    return inDealership(req, async (db) => {
+      const k = kysely(db);
+      await k.deleteFrom('sales.lead_interest').where('inventory_unit_id', '=', req.params.unitId)
+        .where('lead_id', 'in', k.selectFrom('sales.lead').select('id').where('customer_id', '=', req.params.id)).execute();
+      return { ok: true };
+    });
+  });
+
+  // the people interested in a car, newest first (a car page's "Interested leads")
+  app.get<{ Params: { id: string } }>('/api/inventory/:id/interested', (req) => {
+    if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
+    return inDealership(req, async (db) => {
+      const k = kysely(db);
+      const rows = await k.selectFrom('sales.lead_interest as li')
+        .innerJoin('sales.lead as l', 'l.id', 'li.lead_id')
+        .innerJoin('master.v_customer_list as c', 'c.id', 'l.customer_id')
+        .select(['c.id', 'c.display_name', 'c.phone', 'c.email', 'c.is_customer', 'l.status as lead_status', 'l.appointment_at',
+          'li.created_at as added_at'])
+        .where('li.inventory_unit_id', '=', req.params.id).orderBy('li.created_at', 'desc').execute();
+      return { rows };
+    });
+  });
+}
+
+/** Links a car to a lead (once; adding it again is a no-op). */
+async function addInterest(k: Kysely<DB>, staff: Staff, leadId: string, unitId: string) {
+  await checkUnit(k, unitId);
+  await k.insertInto('sales.lead_interest').values({ lead_id: leadId, inventory_unit_id: unitId, dealership_id: staff.dealershipId,
+    added_by: staff.appUserId }).onConflict((oc) => oc.columns(['lead_id', 'inventory_unit_id']).doNothing()).execute();
+}
+
+/** A lead's cars, newest first, with what the screens show of each. */
+const interestsOf = (k: Kysely<DB>, leadId: string) =>
+  k.selectFrom('sales.lead_interest as li').innerJoin('sales.v_inventory_list as u', 'u.id', 'li.inventory_unit_id')
+    .select(['u.id', 'u.stock_number', 'u.model_year', 'u.make', 'u.model', 'u.trim', 'u.list_price', 'u.status', 'li.created_at as added_at'])
+    .where('li.lead_id', '=', leadId).orderBy('li.created_at', 'desc').execute();
+
+const LEAD_SOURCES = ['walk_in', 'phone', 'website', 'facebook', 'cars_com', 'cargurus', 'autotrader', 'referral', 'other'] as const;
+const when = z.iso.datetime({ offset: true }).transform((v) => new Date(v)).nullable().optional();
+const LeadInput = z.object({
+  source: z.enum(LEAD_SOURCES),
+  inventoryUnitId: UUID.nullable().optional(),
+  wantsFinancing: z.boolean().nullable().optional(),
+  appointmentAt: when,
+});
+const LeadUpdate = z.object({
+  status: z.enum(['new', 'contacted', 'appointment', 'shown', 'lost']),
+  appointmentAt: when,
+  lostReason: optionalText(200),
+}).refine((v) => v.status !== 'appointment' || v.appointmentAt, { path: ['appointmentAt'], message: 'pick the date and time' });
+
+/** The person's newest lead (duplicates aside), if any. */
+const latestLead = (k: Kysely<DB>, customerId: string) =>
+  k.selectFrom('sales.lead').select(['id', 'status', 'source', 'appointment_at', 'wants_financing', 'lost_reason',
+    'received_at', 'first_response_at']).where('customer_id', '=', customerId).where('status', '<>', 'duplicate')
+    .orderBy('received_at', 'desc').limit(1).executeTakeFirst();
+
+/** A car of interest must be one of this rooftop's (row-level security hides the others). */
+async function checkUnit(k: Kysely<DB>, unitId: string | null | undefined) {
+  if (unitId && !(await k.selectFrom('sales.inventory_unit').select('id').where('id', '=', unitId).executeTakeFirst())) {
+    throw new HttpError(400, 'unit_not_found');
+  }
 }

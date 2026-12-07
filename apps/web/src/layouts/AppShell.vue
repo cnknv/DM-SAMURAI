@@ -7,6 +7,7 @@ import { authClient } from '../auth-client';
 import DsAvatar from '../components/ds/DsAvatar.vue';
 import DsDropdown from '../components/ds/DsDropdown.vue';
 import DsDropdownItem from '../components/ds/DsDropdownItem.vue';
+import DsIcon from '../components/ds/DsIcon.vue';
 import DsSelect from '../components/ds/DsSelect.vue';
 import { logoMark } from '../logos';
 import { dealershipId, isOwner, me } from '../session';
@@ -20,7 +21,7 @@ const rooftopOptions = computed(() => Object.fromEntries(rooftops.value.map((d) 
 
 // pages showing one record of the old rooftop go to the matching list; every other page stays put
 // (its screen reloads for the new rooftop)
-const LIST_FOR: Record<string, string> = { 'inventory-unit': 'inventory', deal: 'deals', 'deal-add': 'deals', customer: 'customers' };
+const LIST_FOR: Record<string, string> = { 'inventory-unit': 'inventory', deal: 'deals', 'deal-add': 'deals', customer: 'customers', lead: 'leads', 'lead-add': 'leads' };
 async function switchRooftop(id: string) {
   if (!id || id === dealershipId.value) return;
   dealershipId.value = id;
@@ -40,25 +41,30 @@ async function signOut() {
   <div class="app-shell">
     <nav class="app-sidebar" aria-label="Main">
       <RouterLink class="app-sidebar-brand" to="/"><img :src="logoMark" alt="" />DM Samurai</RouterLink>
-      <RouterLink class="nav-link" :to="{ name: 'home' }">Home</RouterLink>
+      <RouterLink class="nav-link" :to="{ name: 'home' }"><DsIcon name="home" />Home</RouterLink>
       <template v-if="dealershipId">
-        <RouterLink class="nav-link" :to="{ name: 'inventory' }">Inventory</RouterLink>
-        <RouterLink class="nav-link" :to="{ name: 'deals' }">Deals</RouterLink>
-        <RouterLink class="nav-link" :to="{ name: 'customers' }">Customers</RouterLink>
-        <RouterLink v-if="isOwner" class="nav-link" :to="{ name: 'rooftop' }">Rooftop</RouterLink>
+        <RouterLink class="nav-link" :to="{ name: 'inventory' }"><DsIcon name="car" />Inventory</RouterLink>
+        <RouterLink class="nav-link" :to="{ name: 'deals' }"><DsIcon name="deals" />Deals</RouterLink>
+        <RouterLink class="nav-link" :to="{ name: 'leads' }"><DsIcon name="leads" />Leads</RouterLink>
+        <RouterLink class="nav-link" :to="{ name: 'customers' }"><DsIcon name="customers" />Customers</RouterLink>
+        <template v-if="isOwner">
+          <RouterLink class="nav-link" :to="{ name: 'rooftop' }" exact-active-class="active" active-class=""><DsIcon name="rooftop" />Rooftop</RouterLink>
+          <!-- settings of the rooftop picked in the header -->
+          <RouterLink class="nav-link" :to="{ name: 'rooftop-integrations' }"><DsIcon name="plug" />Integrations</RouterLink>
+        </template>
       </template>
       <template v-if="isOwner">
         <div class="app-sidebar-heading">Admin</div>
-        <RouterLink class="nav-link" :to="{ name: 'admin-users' }">Users</RouterLink>
-        <RouterLink class="nav-link" :to="{ name: 'admin-rooftops' }">Rooftops</RouterLink>
+        <RouterLink class="nav-link" :to="{ name: 'admin-users' }"><DsIcon name="users" />Users</RouterLink>
+        <RouterLink class="nav-link" :to="{ name: 'admin-rooftops' }"><DsIcon name="rooftops" />Rooftops</RouterLink>
       </template>
     </nav>
     <div class="d-flex flex-column min-w-0">
       <header class="app-header">
         <div v-if="rooftops.length" class="d-flex align-items-center gap-2">
-          <span class="fw-semibold" aria-hidden="true">Dealership:</span>
-          <DsSelect class="rooftop-select" :model-value="dealershipId" label="Dealership" hide-label
-            :options="rooftopOptions" placeholder="Choose a dealership" @update:model-value="switchRooftop" />
+          <span class="fw-semibold" aria-hidden="true">Rooftop:</span>
+          <DsSelect class="rooftop-select" :model-value="dealershipId" label="Rooftop" hide-label
+            :options="rooftopOptions" placeholder="Choose a rooftop" @update:model-value="switchRooftop" />
         </div>
         <div class="d-flex align-items-center gap-3 ms-auto">
         <DsDropdown label="Account menu" placement="bottom-end">
@@ -70,14 +76,14 @@ async function signOut() {
             <div class="fg-1">{{ userName }}</div>
             <div class="small text-truncate">{{ me?.user.email }}</div>
           </template>
-          <DsDropdownItem :to="{ name: 'profile' }">Personal info</DsDropdownItem>
-          <DsDropdownItem :to="{ name: 'password' }">Change password</DsDropdownItem>
-          <DsDropdownItem :to="{ name: 'two-factor' }">Two-factor sign-in</DsDropdownItem>
-          <DsDropdownItem @click="theme = theme === 'dark' ? 'light' : 'dark'">
+          <DsDropdownItem :to="{ name: 'profile' }" icon="person">Personal info</DsDropdownItem>
+          <DsDropdownItem :to="{ name: 'password' }" icon="password">Change password</DsDropdownItem>
+          <DsDropdownItem :to="{ name: 'two-factor' }" icon="two-factor">Two-factor sign-in</DsDropdownItem>
+          <DsDropdownItem :icon="theme === 'dark' ? 'light' : 'dark'" @click="theme = theme === 'dark' ? 'light' : 'dark'">
             {{ theme === 'dark' ? 'Light theme' : 'Dark theme' }}
           </DsDropdownItem>
           <hr class="menu-divider" />
-          <DsDropdownItem @click="signOut">Sign out</DsDropdownItem>
+          <DsDropdownItem icon="sign-out" @click="signOut">Sign out</DsDropdownItem>
         </DsDropdown>
         </div>
       </header>

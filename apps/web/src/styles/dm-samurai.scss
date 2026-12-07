@@ -285,7 +285,8 @@ $light-surface: #FAF6F7;
   .app-sidebar a, .app-sidebar button { color: inherit; }
   .app-sidebar-brand { text-decoration: none; display: flex; align-items: center; gap: .5rem; padding: 0 1rem 1rem; font-family: var(--dms-font-display); font-weight: 700; font-size: 1rem; }
   .app-sidebar-brand img { width: 32px; height: auto; }
-  .app-sidebar .nav-link { color: inherit; padding: .5rem 1rem; font-weight: 500; opacity: .85; border-radius: 0; }
+  .app-sidebar .nav-link { color: inherit; padding: .5rem 1rem; font-weight: 500; opacity: .85; border-radius: 0; display: flex; align-items: center; gap: .625rem; white-space: nowrap; }
+  .app-sidebar .nav-link .ds-icon { font-size: 1.125rem; }
   .app-sidebar .nav-link:hover { opacity: 1; background: rgb(0 0 0 / .15); }
   .app-sidebar .nav-link.active, .app-sidebar .nav-link[aria-current="page"] { opacity: 1; background: rgb(0 0 0 / .2); box-shadow: inset 3px 0 0 var(--dms-crimson); }
   .app-main { padding: 2rem; min-width: 0; }

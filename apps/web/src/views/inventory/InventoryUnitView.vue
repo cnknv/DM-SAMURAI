@@ -16,6 +16,7 @@ import DsTable from '../../components/ds/DsTable.vue';
 import { formatDate, formatInt, formatMoment, formatMoney } from '../../format';
 import AppShell from '../../layouts/AppShell.vue';
 import { dealershipId, myRoles } from '../../session';
+import InterestedLeads from './InterestedLeads.vue';
 import VehiclePhotos from './VehiclePhotos.vue';
 import { BUYERS_GUIDE, COST_TYPES, FUEL_TYPES, SOURCE_LABELS, STATUS_LABELS, TITLE_BRANDS, toneBadge, vehicleName, type InventoryRow } from './inventory';
 
@@ -58,9 +59,18 @@ async function load() {
 watch(() => [route.params.id, dealershipId.value], load, { immediate: true });
 
 const unit = computed(() => detail.value?.unit);
-const canSell = computed(() => !!unit.value && !detail.value?.deal && !!unit.value.list_price
-  && ['available', 'hold', 'in_recon'].includes(unit.value.status)
+// "Sell this car": shown to anyone who sells, unless the car is already on a deal; disabled with the reason
+// when it can't go on a deal yet (the API enforces the same rules)
+const showSell = computed(() => !!unit.value && !detail.value?.deal && unit.value.status !== 'sold'
   && myRoles.value.some((r) => ['owner', 'manager', 'office', 'sales', 'f_and_i'].includes(r)));
+const sellBlocked = computed(() => {
+  const u = unit.value;
+  if (!u) return null;
+  if (u.status === 'in_transit') return "It's still in transit: change its status when it arrives.";
+  if (!['available', 'hold', 'in_recon'].includes(u.status)) return `Can't sell a car that's ${(STATUS_LABELS[u.status] ?? u.status).toLowerCase()}.`;
+  if (!u.list_price) return 'Set a list price first.';
+  return null;
+});
 const editable = computed(() => !!detail.value?.showCost && !!unit.value && unit.value.status in SETTABLE);
 
 // ---- delete: owners, managers, office; never a car that's been on a deal (the API checks the rest) ----
@@ -197,7 +207,10 @@ async function addCost() {
             {{ formatMoney(unit.potential_gross, true) }} gross
           </div>
           <div class="mt-2">
-            <DsButton v-if="canSell" size="sm" @click="$router.push({ name: 'deal-add', query: { unit: unit.id } })">Sell this car</DsButton>
+            <template v-if="showSell">
+              <DsButton size="sm" icon="sell" :disabled="!!sellBlocked" @click="$router.push({ name: 'deal-add', query: { unit: unit.id } })">Sell this car</DsButton>
+              <div v-if="sellBlocked" class="small fg-3 mt-1">{{ sellBlocked }}</div>
+            </template>
             <RouterLink v-else-if="detail?.deal" class="small" :to="{ name: 'deal', params: { id: detail.deal.id } }">
               {{ detail.deal.status === 'finalized' ? 'Sold on' : 'On' }} deal {{ detail.deal.deal_number }} →
             </RouterLink>
@@ -208,6 +221,7 @@ async function addCost() {
       <div class="row g-4">
         <div class="col-12 lg:col-8 vstack gap-4">
           <VehiclePhotos :unit-id="unit.id" :vehicle="vehicleName(unit)" />
+          <InterestedLeads :unit-id="unit.id" />
 
           <DsCard title="Price & status">
             <form v-if="editable" class="vstack gap-4" @submit.prevent="save">
@@ -329,11 +343,11 @@ async function addCost() {
               <template v-if="del.confirming">
                 <p class="mb-0"><strong>Delete stock #{{ unit.stock_number }}, {{ vehicleName(unit) }}?</strong></p>
                 <div class="d-flex gap-2">
-                  <DsButton theme="danger" size="sm" :loading="del.busy" @click="deleteCar">Yes, delete it</DsButton>
+                  <DsButton theme="danger" size="sm" icon="delete" :loading="del.busy" @click="deleteCar">Yes, delete it</DsButton>
                   <DsButton variant="text" theme="secondary" size="sm" @click="del.confirming = false">Cancel</DsButton>
                 </div>
               </template>
-              <DsButton v-else variant="outline" theme="danger" size="sm" @click="del.confirming = true">Delete car</DsButton>
+              <DsButton v-else variant="outline" theme="danger" size="sm" icon="delete" @click="del.confirming = true">Delete car</DsButton>
             </div>
           </DsCard>
         </div>

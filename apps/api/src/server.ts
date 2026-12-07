@@ -14,6 +14,7 @@ import { auth } from './auth.js';
 import { pool } from './db.js';
 import { registerSetupRoutes, setupNeeded } from './setup.js';
 import { registerRooftopRoutes } from './rooftop.js';
+import { registerIntegrationRoutes } from './integrations.js';
 import { registerUserRoutes } from './users.js';
 import { registerVinRoutes } from './vin.js';
 import { HttpError, inDealership, requireSession } from './tenant.js';
@@ -80,6 +81,7 @@ registerVinRoutes(app);
 registerCustomerRoutes(app);
 registerDealRoutes(app);
 registerRooftopRoutes(app);
+registerIntegrationRoutes(app);
 await registerPhotoRoutes(app);
 
 // Who am I, and which rooftops can I pick? (before a rooftop is selected)

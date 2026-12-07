@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- One customer: details (editable) and their deals. /customers/new adds one. -->
+<!-- One person, lead or customer: details (editable), where the lead stands, and their deals. /leads/new adds a lead. -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -8,14 +8,17 @@ import DsAlert from '../../components/ds/DsAlert.vue';
 import DsBadge from '../../components/ds/DsBadge.vue';
 import DsButton from '../../components/ds/DsButton.vue';
 import DsCard from '../../components/ds/DsCard.vue';
+import DsInput from '../../components/ds/DsInput.vue';
+import DsSelect from '../../components/ds/DsSelect.vue';
 import DsTable from '../../components/ds/DsTable.vue';
-import { formatDate, formatMoney } from '../../format';
+import { formatDate, formatMoment, formatMoney } from '../../format';
 import AppShell from '../../layouts/AppShell.vue';
 import { dealershipId } from '../../session';
 import { DEAL_STATUS, DEAL_TYPES, dealTone } from '../deals/deal';
-import { vehicleName } from '../inventory/inventory';
+import { vehicleName, type InventoryRow } from '../inventory/inventory';
 import CustomerFields from './CustomerFields.vue';
-import { customerBody, customerErrors, emptyCustomer } from './customer';
+import LeadCars, { type Interest } from './LeadCars.vue';
+import { customerBody, customerErrors, emptyCustomer, LEAD_SOURCES, LEAD_STATUS } from './customer';
 
 interface Detail {
   customer: { id: string; customer_number: string; customer_type: string; first_name: string | null; middle_name: string | null;
@@ -24,11 +27,20 @@ interface Detail {
   address: { line1: string; line2: string | null; city: string; state: string | null; postal_code: string | null; county: string | null } | null;
   deals: { id: string; deal_number: string; deal_type: string; status: string; contract_date: string | null; stock_number: string;
     model_year: number; make: string; model: string; trim: string | null; selling_price: string; [k: string]: unknown }[];
+  isCustomer: boolean;
+  lead: { id: string; status: string; source: string; appointment_at: string | null; interested_in: string | null; lost_reason: string | null } | null;
+  interests: Interest[];
 }
 
 const route = useRoute();
 const router = useRouter();
-const isNew = computed(() => route.name === 'customer-add');
+const isNew = computed(() => route.name === 'lead-add');
+const leadForm = ref({ source: 'walk_in', inventoryUnitId: '', appointmentAt: '' });
+const cars = ref<Record<string, string>>({});
+const visitAt = ref('');
+const leadError = ref('');
+// <input type="datetime-local"> value (local time) → ISO with offset, or null
+const iso = (v: string) => (v ? new Date(v).toISOString() : null);
 const detail = ref<Detail | null>(null);
 const form = ref(emptyCustomer());
 const errors = ref<Record<string, string>>({});
@@ -40,14 +52,23 @@ async function load() {
   saved.value = false;
   errors.value = {};
   error.value = '';
+  leadError.value = '';
+  visitAt.value = '';
   if (isNew.value) {
     detail.value = null;
     form.value = emptyCustomer();
+    leadForm.value = { source: 'walk_in', inventoryUnitId: typeof route.query.unit === 'string' ? route.query.unit : '', appointmentAt: '' };
+    try {
+      const res = await api<{ rows: InventoryRow[] }>('/api/inventory?pageSize=100', { dealershipId: dealershipId.value });
+      cars.value = Object.fromEntries(res.rows.map((u) => [u.id, `${vehicleName(u)} · #${u.stock_number}`]));
+    } catch { /* the car is optional */ }
     return;
   }
   try {
     const d = await api<Detail>(`/api/customers/${route.params.id}`, { dealershipId: dealershipId.value });
     detail.value = d;
+    // keep the address in step with what they are now: /leads/… for leads, /customers/… for customers
+    if (d.isCustomer !== (route.name === 'customer')) await router.replace({ name: d.isCustomer ? 'customer' : 'lead', params: { id: d.customer.id } });
     const c = d.customer;
     const a = d.address;
     form.value = {
@@ -69,8 +90,12 @@ async function save() {
   busy.value = true;
   try {
     if (isNew.value) {
-      const res = await api<{ id: string }>('/api/customers', { dealershipId: dealershipId.value, body: customerBody(form.value) });
-      await router.replace({ name: 'customer', params: { id: res.id } });
+      const l = leadForm.value;
+      const res = await api<{ id: string }>('/api/leads', {
+        dealershipId: dealershipId.value,
+        body: { customer: customerBody(form.value), lead: { source: l.source, inventoryUnitId: l.inventoryUnitId || null, appointmentAt: iso(l.appointmentAt) } },
+      });
+      await router.replace({ name: 'lead', params: { id: res.id } });
     } else {
       await api(`/api/customers/${route.params.id}`, { dealershipId: dealershipId.value, body: customerBody(form.value) });
       await load();
@@ -84,20 +109,44 @@ async function save() {
   }
 }
 
+async function moveLead(status: string) {
+  leadError.value = '';
+  if (status === 'appointment' && !visitAt.value) {
+    leadError.value = 'Pick the date and time of the visit.';
+    return;
+  }
+  busy.value = true;
+  try {
+    await api(`/api/customers/${route.params.id}/lead`, {
+      dealershipId: dealershipId.value,
+      body: { status, ...(status === 'appointment' && { appointmentAt: iso(visitAt.value) }) },
+    });
+    await load();
+  } catch {
+    leadError.value = "Couldn't update the lead. Try again.";
+  } finally {
+    busy.value = false;
+  }
+}
+
 const dealColumns = [
   { key: 'deal_number', label: 'Deal' }, { key: 'vehicle', label: 'Vehicle' }, { key: 'deal_type', label: 'Type' },
   { key: 'status', label: 'Status' }, { key: 'contract_date', label: 'Date' }, { key: 'selling_price', label: 'Price', align: 'end' as const },
 ];
-const title = computed(() => (isNew.value ? 'Add customer' : form.value.customerType === 'business'
+const title = computed(() => (isNew.value ? 'Add lead' : form.value.customerType === 'business'
   ? form.value.businessName : `${form.value.firstName} ${form.value.lastName}`.trim()));
 </script>
 
 <template>
   <AppShell>
-    <div class="mb-4"><RouterLink :to="{ name: 'customers' }" class="small">← Customers</RouterLink></div>
+    <div class="mb-4">
+      <RouterLink v-if="route.name === 'customer'" :to="{ name: 'customers' }" class="small">← Customers</RouterLink>
+      <RouterLink v-else :to="{ name: 'leads' }" class="small">← Leads</RouterLink>
+    </div>
     <div class="d-flex flex-wrap align-items-center gap-3 mb-6">
       <h1 class="h2 mb-0">{{ title }}</h1>
       <span v-if="detail" class="id fg-3">{{ detail.customer.customer_number }}</span>
+      <DsBadge v-if="detail" :theme="detail.isCustomer ? 'success' : 'info'">{{ detail.isCustomer ? 'Customer' : 'Lead' }}</DsBadge>
     </div>
 
     <div class="vstack gap-4" style="max-width: 64rem">
@@ -105,15 +154,52 @@ const title = computed(() => (isNew.value ? 'Add customer' : form.value.customer
         <DsCard title="Details">
           <div class="vstack gap-4">
             <CustomerFields v-model="form" :errors="errors" />
+            <div v-if="isNew" class="row g-4">
+              <div class="md:col-4"><DsSelect v-model="leadForm.source" label="Where they came from" :options="LEAD_SOURCES" required /></div>
+              <div class="md:col-8">
+                <DsSelect v-model="leadForm.inventoryUnitId" label="Car they're interested in" :options="{ '': 'Not sure yet', ...cars }" />
+              </div>
+              <div class="md:col-4">
+                <DsInput v-model="leadForm.appointmentAt" type="datetime-local" label="Showroom visit" hint="Leave empty if not scheduled yet."
+                  :error="errors.appointmentAt" />
+              </div>
+            </div>
             <DsAlert v-if="error">{{ error }}</DsAlert>
             <DsAlert v-if="saved" theme="success">Saved.</DsAlert>
             <div class="d-flex gap-2">
-              <DsButton type="submit" :loading="busy">{{ isNew ? 'Add customer' : 'Save' }}</DsButton>
-              <DsButton v-if="isNew" variant="text" theme="secondary" @click="router.push({ name: 'customers' })">Cancel</DsButton>
+              <DsButton type="submit" :loading="busy">{{ isNew ? 'Add lead' : 'Save' }}</DsButton>
+              <DsButton v-if="isNew" variant="text" theme="secondary" @click="router.push({ name: 'leads' })">Cancel</DsButton>
             </div>
           </div>
         </DsCard>
       </form>
+
+      <DsCard v-if="detail && (!detail.isCustomer || detail.lead)" title="Lead">
+        <div class="vstack gap-4">
+          <dl v-if="detail.lead" class="row g-3 mb-0">
+            <div class="md:col-4"><dt class="fw-normal fg-3">Status</dt><dd class="mb-0"><DsBadge theme="info">{{ LEAD_STATUS[detail.lead.status] ?? detail.lead.status }}</DsBadge></dd></div>
+            <div class="md:col-4"><dt class="fw-normal fg-3">Came from</dt><dd class="mb-0">{{ LEAD_SOURCES[detail.lead.source] ?? detail.lead.source }}</dd></div>
+            <div class="md:col-4"><dt class="fw-normal fg-3">Showroom visit</dt><dd class="mb-0">{{ detail.lead.appointment_at ? formatMoment(detail.lead.appointment_at) : 'Not scheduled' }}</dd></div>
+          </dl>
+          <p v-else class="fg-3 mb-0">Not tracked as a lead yet. Schedule a visit or mark them contacted to start.</p>
+          <template v-if="!detail.isCustomer">
+            <div class="d-flex flex-wrap align-items-end gap-2">
+              <div style="max-width: 16rem"><DsInput v-model="visitAt" type="datetime-local" label="Visit date and time" /></div>
+              <DsButton variant="outline" :disabled="busy" @click="moveLead('appointment')">{{ detail.lead?.appointment_at ? 'Reschedule visit' : 'Schedule visit' }}</DsButton>
+            </div>
+            <div class="d-flex flex-wrap gap-2">
+              <DsButton icon="finalize" :disabled="busy" @click="moveLead('shown')">They came in</DsButton>
+              <DsButton v-if="!detail.lead || detail.lead.status === 'new'" variant="outline" :disabled="busy" @click="moveLead('contacted')">Mark contacted</DsButton>
+              <DsButton v-if="detail.lead?.status === 'lost'" variant="outline" :disabled="busy" @click="moveLead('contacted')">Reopen</DsButton>
+              <DsButton v-else-if="detail.lead" variant="text" theme="secondary" :disabled="busy" @click="moveLead('lost')">Mark lost</DsButton>
+            </div>
+            <p class="small fg-3 mb-0">They become a customer when they come in for a visit or sign for a car.</p>
+          </template>
+          <DsAlert v-if="leadError">{{ leadError }}</DsAlert>
+        </div>
+      </DsCard>
+
+      <LeadCars v-if="detail" :person-id="detail.customer.id" :cars="detail.interests" @changed="load" />
 
       <DsCard v-if="detail" title="Deals">
         <DsTable :columns="dealColumns" :rows="detail.deals" row-key="id" empty="No deals yet.">

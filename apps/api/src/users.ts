@@ -8,7 +8,9 @@ import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
 import { auth, MIN_PASSWORD_LENGTH } from './auth.js';
+import { send } from './comm.js';
 import { pool } from './db.js';
+import { kysely } from './kysely.js';
 import { HttpError, inDealership, type Staff } from './tenant.js';
 import { badInput } from './validate.js';
 
@@ -57,7 +59,23 @@ async function issueLink(db: pg.PoolClient, staff: Staff, userId: string, purpos
     [userId, purpose, sha256(token), LINK_HOURS[purpose], staff.appUserId],
   );
   // in the #fragment, so the token never reaches server or proxy logs
-  return { link: `/set-password#${token}`, purpose, expiresInHours: LINK_HOURS[purpose] };
+  const link = `/set-password#${token}`;
+  return { link, purpose, expiresInHours: LINK_HOURS[purpose], emailed: await emailLink(db, staff, userId, purpose, link) };
+}
+
+/** Emails the link through comm.send() when this rooftop can send email; the owner can always copy it instead. */
+async function emailLink(db: pg.PoolClient, staff: Staff, userId: string, purpose: 'invite' | 'reset', link: string) {
+  if (!process.env.PUBLIC_URL) return false;
+  const { rows: [u] } = await db.query<{ email: string; first_name: string }>('SELECT email, first_name FROM platform.app_user WHERE id = $1', [userId]);
+  const { rows: [me] } = await db.query<{ name: string }>("SELECT first_name || ' ' || last_name AS name FROM platform.app_user WHERE id = $1", [staff.appUserId]);
+  const url = `${process.env.PUBLIC_URL.replace(/\/$/, '')}${link}`;
+  const out = await send(kysely(db), staff.dealershipId, {
+    channel: 'email', to: u!.email, purpose: purpose === 'invite' ? 'staff_invite' : 'password_reset',
+    template: purpose === 'invite' ? 'staff_invite' : 'password_reset',
+    vars: { user: { first_name: u!.first_name, email: u!.email }, inviter: { name: me!.name }, links: { invite: url, reset: url } },
+    related: { type: 'app_user', id: userId }, sentBy: staff.appUserId,
+  });
+  return out.status !== 'blocked';
 }
 
 export function registerUserRoutes(app: FastifyInstance) {

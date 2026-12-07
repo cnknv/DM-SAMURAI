@@ -3,6 +3,7 @@ import { createRouter, createWebHistory } from 'vue-router';
 import { api } from './api';
 import { isOwner, loadMe } from './session';
 import RooftopsView from './views/admin/RooftopsView.vue';
+import IntegrationsView from './views/rooftops/IntegrationsView.vue';
 import RooftopView from './views/rooftops/RooftopView.vue';
 import UsersView from './views/admin/UsersView.vue';
 import CustomersView from './views/customers/CustomersView.vue';
@@ -38,12 +39,16 @@ export const router = createRouter({
     { path: '/inventory/new', name: 'inventory-add', component: InventoryAddView, meta: { title: 'Add vehicle' } },
     { path: '/inventory/:id', name: 'inventory-unit', component: InventoryUnitView, meta: { title: 'Vehicle' } },
     { path: '/customers', name: 'customers', component: CustomersView, meta: { title: 'Customers' } },
-    { path: '/customers/new', name: 'customer-add', component: CustomerView, meta: { title: 'Add customer' } },
+    { path: '/customers/new', redirect: { name: 'lead-add' } }, // people become customers by buying or visiting
     { path: '/customers/:id', name: 'customer', component: CustomerView, meta: { title: 'Customer' } },
+    { path: '/leads', name: 'leads', component: CustomersView, meta: { title: 'Leads' } },
+    { path: '/leads/new', name: 'lead-add', component: CustomerView, meta: { title: 'Add lead' } },
+    { path: '/leads/:id', name: 'lead', component: CustomerView, meta: { title: 'Lead' } },
     { path: '/deals', name: 'deals', component: DealsView, meta: { title: 'Deals' } },
-    { path: '/deals/new', name: 'deal-add', component: NewDealView, meta: { title: 'Sell this car' } },
+    { path: '/deals/new', name: 'deal-add', component: NewDealView, meta: { title: 'Start a deal' } },
     { path: '/deals/:id', name: 'deal', component: DealView, meta: { title: 'Deal' } },
     { path: '/rooftop', name: 'rooftop', component: RooftopView, meta: { title: 'Rooftop', ownersOnly: true } },
+    { path: '/rooftop/integrations', name: 'rooftop-integrations', component: IntegrationsView, meta: { title: 'Integrations', ownersOnly: true } },
     { path: '/admin/rooftops', name: 'admin-rooftops', component: RooftopsView, meta: { title: 'Rooftops', ownersOnly: true } },
     { path: '/admin/users', name: 'admin-users', component: UsersView, meta: { title: 'Users', ownersOnly: true } },
     { path: '/set-password', name: 'set-password', component: SetPasswordView, meta: { public: true, title: 'Set your password' } },

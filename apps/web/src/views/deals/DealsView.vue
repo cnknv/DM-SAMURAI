@@ -6,12 +6,13 @@ import { useRoute, useRouter } from 'vue-router';
 import { api } from '../../api';
 import DsAlert from '../../components/ds/DsAlert.vue';
 import DsBadge from '../../components/ds/DsBadge.vue';
+import DsButton from '../../components/ds/DsButton.vue';
 import DsChip from '../../components/ds/DsChip.vue';
 import DsSearch from '../../components/ds/DsSearch.vue';
 import DsTable from '../../components/ds/DsTable.vue';
 import { formatDate, formatMoney } from '../../format';
 import AppShell from '../../layouts/AppShell.vue';
-import { dealershipId } from '../../session';
+import { dealershipId, myRoles } from '../../session';
 import { vehicleName } from '../inventory/inventory';
 import { DEAL_STATUS, DEAL_TYPES, dealTone } from './deal';
 
@@ -59,13 +60,14 @@ const columns = computed(() => [
   { key: 'salesperson', label: 'Salesperson' }, { key: 'price', label: 'Price', align: 'end' as const },
   ...(data.value?.showCost ? [{ key: 'front_gross', label: 'Gross', align: 'end' as const }] : []),
 ]);
+const canSell = computed(() => myRoles.value.some((r) => ['owner', 'manager', 'office', 'sales', 'f_and_i'].includes(r)));
 </script>
 
 <template>
   <AppShell>
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-6">
       <h1 class="h2 mb-0">Deals</h1>
-      <span class="small fg-3">Start a deal from a car's page: Inventory → the car → Sell this car.</span>
+      <DsButton v-if="canSell" icon="add" @click="router.push({ name: 'deal-add' })">Start a deal</DsButton>
     </div>
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
       <div class="d-flex flex-wrap gap-2" role="group" aria-label="Filter by status">

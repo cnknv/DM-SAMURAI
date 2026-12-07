@@ -123,7 +123,7 @@ async function remove(p: Photo, index: number) {
       @drop.prevent="onDrop"
     >
       <div v-if="canEdit" class="d-flex flex-wrap align-items-center gap-3">
-        <DsButton variant="outline" theme="secondary" :loading="!!progress" :disabled="photos.length >= MAX" @click="input?.click()">
+        <DsButton variant="outline" theme="secondary" icon="upload" :loading="!!progress" :disabled="photos.length >= MAX" @click="input?.click()">
           Add photos
         </DsButton>
         <span class="small fg-3">
@@ -161,7 +161,7 @@ async function remove(p: Photo, index: number) {
               <DsButton variant="text" theme="secondary" size="sm" :disabled="busy || i === 0" :aria-label="`Move photo ${i + 1} earlier`" @click="move(i, i - 1)">←</DsButton>
               <DsButton variant="text" theme="secondary" size="sm" :disabled="busy || i === photos.length - 1" :aria-label="`Move photo ${i + 1} later`" @click="move(i, i + 1)">→</DsButton>
             </div>
-            <DsButton variant="text" theme="danger" size="sm" :disabled="busy" :aria-label="`Delete photo ${i + 1}`" @click="remove(p, i)">Delete</DsButton>
+            <DsButton variant="text" theme="danger" size="sm" icon="delete" :disabled="busy" :aria-label="`Delete photo ${i + 1}`" @click="remove(p, i)">Delete</DsButton>
           </div>
         </li>
       </ol>

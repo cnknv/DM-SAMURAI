@@ -29,7 +29,7 @@ const AMOUNT = /^\d+(\.\d+)?$/;
 
 function check(): boolean {
   const e: Record<string, string> = {};
-  if (!form.dealershipName.trim()) e.dealershipName = 'Enter the dealership name.';
+  if (!form.dealershipName.trim()) e.dealershipName = 'Enter the rooftop name.';
   if (!form.state) e.state = 'Choose a state.';
   if (!AMOUNT.test(form.defaultDocFee.trim())) e.defaultDocFee = 'Enter an amount like 150 or 150.00 (0 if none).';
   if (!AMOUNT.test(form.salesTaxRate.trim())) e.salesTaxRate = 'Enter a percent like 8.25.';
@@ -98,8 +98,8 @@ async function submit() {
 
     <form class="vstack gap-6" novalidate @submit.prevent="submit">
       <section class="vstack gap-4">
-        <h2 class="h5 mb-0">Your dealership</h2>
-        <DsInput v-model="form.dealershipName" label="Dealership name" autocomplete="organization" :error="errors.dealershipName" required />
+        <h2 class="h5 mb-0">Your rooftop</h2>
+        <DsInput v-model="form.dealershipName" label="Rooftop name" autocomplete="organization" :error="errors.dealershipName" required />
         <div class="grid md:grid-cols-2 gap-4">
           <DsSelect v-model="form.state" label="State" :options="US_STATES" placeholder="Choose a state" :error="errors.state" required />
           <DsSelect v-model="form.timezone" label="Time zone" :options="US_TIME_ZONES" :error="errors.timezone" required />
@@ -124,12 +124,12 @@ async function submit() {
       <section class="vstack gap-2">
         <h2 class="h5 mb-0">Demo data</h2>
         <DsCheckbox v-model="form.demoData" label="Start with demo data"
-          hint="Fills your dealership with a made-up lot to try things out: about 30 cars with pictures, customers, sold deals, trade-ins and open quotes, all posted to the books. Leave it off for a real dealership: demo records can't be removed in one step." />
+          hint="Fills your rooftop with a made-up lot to try things out: about 30 cars with pictures, customers, sold deals, trade-ins and open quotes, all posted to the books. Leave it off for a real rooftop: demo records can't be removed in one step." />
       </section>
 
       <template v-if="demoFailed">
         <DsAlert theme="warning">
-          Your dealership is set up, but the demo data couldn't be loaded, so it starts empty. The server log has the details.
+          Your rooftop is set up, but the demo data couldn't be loaded, so it starts empty. The server log has the details.
         </DsAlert>
         <DsButton class="w-100" @click="router.push({ name: 'two-factor' })">Continue</DsButton>
       </template>

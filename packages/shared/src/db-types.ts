@@ -484,6 +484,7 @@ export interface MasterCustomerContactPoint {
 }
 
 export interface MasterVCustomerList {
+  appointment_at: Timestamp | null;
   business_name: string | null;
   cars_bought: Int8 | null;
   city: string | null;
@@ -496,7 +497,13 @@ export interface MasterVCustomerList {
   email: string | null;
   first_name: string | null;
   id: string | null;
+  interested_in: string | null;
+  is_customer: boolean | null;
   last_name: string | null;
+  lead_id: string | null;
+  lead_received_at: Timestamp | null;
+  lead_source: string | null;
+  lead_status: string | null;
   phone: string | null;
 }
 
@@ -1071,6 +1078,7 @@ export interface SalesInventoryUnit {
 }
 
 export interface SalesLead {
+  appointment_at: Timestamp | null;
   assigned_user_id: string | null;
   campaign_id: string | null;
   customer_id: string | null;
@@ -1078,13 +1086,20 @@ export interface SalesLead {
   down_payment_available: Numeric | null;
   first_response_at: Timestamp | null;
   id: Generated<string>;
-  inventory_unit_id: string | null;
   lost_reason: string | null;
   received_at: Generated<Timestamp>;
   source: string;
   source_ref: string | null;
   status: Generated<string>;
   wants_financing: boolean | null;
+}
+
+export interface SalesLeadInterest {
+  added_by: string | null;
+  created_at: Generated<Timestamp>;
+  dealership_id: string;
+  inventory_unit_id: string;
+  lead_id: string;
 }
 
 export interface SalesLender {
@@ -1663,6 +1678,7 @@ export interface DB {
   "sales.inventory_price_history": SalesInventoryPriceHistory;
   "sales.inventory_unit": SalesInventoryUnit;
   "sales.lead": SalesLead;
+  "sales.lead_interest": SalesLeadInterest;
   "sales.lender": SalesLender;
   "sales.recon_line": SalesReconLine;
   "sales.recon_order": SalesReconOrder;

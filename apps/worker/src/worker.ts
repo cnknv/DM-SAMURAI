@@ -1,21 +1,167 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// The worker. For now it has one job: send the messages comm.send() queued, through Twilio, SendGrid or SMTP.
+// It connects as the app role and works one dealership at a time (SET LOCAL app.dealership_id), so
+// row-level security applies to it like to any request. Provider calls happen outside transactions.
 import { createLocalCipher } from '@dmsamurai/shared/crypto';
+import { sendSendgridEmail, sendTwilioSms, serverDefault, type SendResult } from '@dmsamurai/shared/providers';
+import nodemailer from 'nodemailer';
 import pg from 'pg';
 
-createLocalCipher(); // refuse to start without a valid DS_MASTER_KEY
+const cipher = createLocalCipher(); // refuse to start without a valid DS_MASTER_KEY
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error('DATABASE_URL is not set');
 const pool = new pg.Pool({ connectionString: databaseUrl });
 await pool.query('SELECT 1'); // crash (and get restarted) if the database is unreachable
 
-console.log('dmsamurai worker: ready (no jobs yet)');
-// shortcut: idles until pg-boss and the first jobs arrive (build steps 4 and 7)
-const keepAlive = setInterval(() => {}, 2 ** 30);
+const BATCH = 20;          // messages per dealership per round
+const MAX_ATTEMPTS = 5;    // then the message is failed
+const POLL_MS = 5_000;
+// password links in invite and reset emails are kept only until the email is sent (the DB keeps their hash)
+const LINK_PURPOSES = ['staff_invite', 'password_reset'];
+const REDACT = `regexp_replace(body, '#[A-Za-z0-9_-]{20,}', '#(link removed after sending)', 'g')`;
+
+interface Message {
+  id: string; channel: 'sms' | 'email'; provider: 'twilio' | 'sendgrid' | 'smtp'; purpose: string; attempts: number;
+  from_address: string; to_address: string; subject: string | null; body: string;
+  display_name: string | null; reply_to: string | null; messaging_service_sid: string | null;
+}
+type Creds = Map<string, { config: Record<string, unknown>; secret: string } | null>;
+
+async function inDealership<T>(dealershipId: string, fn: (db: pg.PoolClient) => Promise<T>): Promise<T> {
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    await db.query("SELECT set_config('app.dealership_id', $1, true)", [dealershipId]);
+    const out = await fn(db);
+    await db.query('COMMIT');
+    return out;
+  } catch (err) {
+    await db.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    db.release();
+  }
+}
+
+/** Claims the dealership's due messages (status → sending) and reads what sending them needs. */
+function claim(dealershipId: string) {
+  return inDealership(dealershipId, async (db) => {
+    // a crash mid-send leaves a message "sending": fail it rather than risk sending it twice
+    await db.query(`UPDATE comm.message SET status = 'failed', error_message = 'The worker stopped while sending this. Not retried, so it is not sent twice.'
+                     WHERE status = 'sending' AND scheduled_for < now() - interval '10 minutes'`);
+    // a STOP or bounce since it was queued wins
+    await db.query(`UPDATE comm.message m SET status = 'blocked', blocked_reason = 'suppressed'
+                     WHERE status IN ('queued', 'scheduled') AND EXISTS (SELECT 1 FROM comm.suppression s
+                       WHERE s.channel = m.channel AND s.address = m.to_address AND s.lifted_at IS NULL AND s.scope IN ('all', m.category))`);
+    const { rows } = await db.query<Message>(
+      `WITH due AS (SELECT id FROM comm.message WHERE direction = 'outbound' AND status IN ('queued', 'scheduled')
+                      AND coalesce(scheduled_for, queued_at) <= now()
+                    ORDER BY coalesce(scheduled_for, queued_at) LIMIT ${BATCH} FOR UPDATE SKIP LOCKED),
+            claimed AS (UPDATE comm.message m SET status = 'sending', attempts = attempts + 1, scheduled_for = now()
+                          FROM due WHERE m.id = due.id RETURNING m.*)
+       SELECT c.id, c.channel, c.provider, c.purpose, c.attempts, c.from_address, c.to_address, c.subject, c.body,
+              si.display_name, si.reply_to, si.twilio_messaging_service_sid AS messaging_service_sid
+         FROM claimed c LEFT JOIN comm.sender_identity si ON si.id = c.sender_identity_id`);
+    const creds: Creds = new Map();
+    for (const p of new Set(rows.map((r) => r.provider))) {
+      const own = await db.query<{ config: Record<string, unknown>; secret_encrypted: Buffer; status: string }>(
+        'SELECT config, secret_encrypted, status FROM platform.integration_credential WHERE provider = $1', [p]);
+      const row = own.rows[0];
+      creds.set(p, row
+        ? (row.status === 'disabled' ? null : { config: row.config, secret: (JSON.parse(cipher.decrypt(row.secret_encrypted)) as { secret: string }).secret })
+        : serverDefault(p));
+    }
+    return { rows, creds };
+  });
+}
+
+async function deliver(m: Message, creds: Creds): Promise<SendResult> {
+  const c = creds.get(m.provider);
+  if (!c) return { ok: false, error: `${m.provider} isn't set up for this rooftop any more.`, retry: false };
+  if (m.provider === 'twilio') {
+    return sendTwilioSms(String(c.config.accountSid), c.secret, {
+      to: m.to_address, from: m.from_address, body: m.body,
+      messagingServiceSid: m.messaging_service_sid ?? (c.config.messagingServiceSid as string | null) ?? null,
+    });
+  }
+  if (m.provider === 'sendgrid') {
+    return sendSendgridEmail(c.secret, {
+      to: m.to_address, from: { email: m.from_address, name: m.display_name }, replyTo: m.reply_to,
+      subject: m.subject ?? '', text: m.body, messageId: m.id,
+    });
+  }
+  const s = c.config as { host: string; port: number; security: string; user: string };
+  const transport = nodemailer.createTransport({
+    host: s.host, port: s.port, secure: s.security === 'tls', requireTLS: s.security === 'starttls', ignoreTLS: s.security === 'none',
+    auth: s.user ? { user: s.user, pass: c.secret } : undefined, connectionTimeout: 15_000, greetingTimeout: 15_000, socketTimeout: 30_000,
+  });
+  try {
+    const info = await transport.sendMail({
+      from: m.display_name ? { name: m.display_name, address: m.from_address } : m.from_address,
+      to: m.to_address, replyTo: m.reply_to ?? undefined, subject: m.subject ?? '', text: m.body,
+    });
+    return { ok: true, providerMessageId: info.messageId, retry: false };
+  } catch (err) {
+    const e = err as { responseCode?: number; code?: string; message: string };
+    // 5xx from the mail server is a final "no"; anything else (4xx, connection trouble) may pass later
+    return { ok: false, error: e.message, errorCode: String(e.responseCode ?? e.code ?? ''), retry: !(e.responseCode && e.responseCode >= 500) };
+  } finally {
+    transport.close();
+  }
+}
+
+function record(dealershipId: string, results: { m: Message; r: SendResult }[]) {
+  return inDealership(dealershipId, async (db) => {
+    for (const { m, r } of results) {
+      const redact = LINK_PURPOSES.includes(m.purpose);
+      if (r.ok) {
+        await db.query(`UPDATE comm.message SET status = 'sent', sent_at = now(), provider_message_id = $2, segments = $3,
+                          error_code = NULL, error_message = NULL${redact ? `, body = ${REDACT}` : ''} WHERE id = $1`,
+          [m.id, r.providerMessageId ?? null, r.segments ?? null]);
+      } else if (r.retry && m.attempts < MAX_ATTEMPTS) {
+        // back off: 1, 4, 9, 16 minutes
+        await db.query(`UPDATE comm.message SET status = 'queued', scheduled_for = now() + make_interval(mins => $2), error_code = $3, error_message = $4
+                         WHERE id = $1`, [m.id, m.attempts * m.attempts, r.errorCode ?? null, r.error ?? null]);
+      } else {
+        await db.query(`UPDATE comm.message SET status = 'failed', error_code = $2, error_message = $3${redact ? `, body = ${REDACT}` : ''} WHERE id = $1`,
+          [m.id, r.errorCode ?? null, r.error ?? null]);
+      }
+    }
+  });
+}
+
+async function sendDue() {
+  const { rows } = await pool.query<{ id: string }>('SELECT comm.dealerships_with_due_messages() AS id');
+  for (const { id } of rows) {
+    try {
+      const { rows: messages, creds } = await claim(id);
+      const results = [];
+      for (const m of messages) results.push({ m, r: await deliver(m, creds) });
+      if (results.length) await record(id, results);
+      const sent = results.filter((x) => x.r.ok).length;
+      if (results.length) console.log(`messages: dealership ${id}: ${sent} sent, ${results.length - sent} not sent`);
+    } catch (err) {
+      // never log message bodies or addresses; one dealership's trouble doesn't stop the others
+      console.error(`messages: dealership ${id}: ${(err as Error).message}`);
+    }
+  }
+}
+
+// shortcut: polls the message table every 5 s instead of pg-boss jobs; move to pg-boss (or LISTEN/NOTIFY)
+// when the worker has jobs that need scheduling, retries and dashboards of their own.
+let stopping = false;
+let running: Promise<void> = Promise.resolve();
+const timer = setInterval(() => {
+  running = running.then(() => (stopping ? undefined : sendDue())).catch((err) => console.error('messages:', (err as Error).message));
+}, POLL_MS);
+console.log('dmsamurai worker: ready, sending queued messages');
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, async () => {
-    clearInterval(keepAlive);
+    stopping = true;
+    clearInterval(timer);
+    await running;
     await pool.end();
   });
 }

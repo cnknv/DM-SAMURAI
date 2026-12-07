@@ -5,3 +5,6 @@ apps/api/public/
 backups/
 *.log
 .DS_Store
+
+# graphify knowledge graph (rebuild with /graphify)
+graphify-out/

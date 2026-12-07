@@ -5,11 +5,11 @@ import { useId } from 'vue';
 const model = defineModel<string>({ default: '' });
 defineProps<{
   label: string;
-  type?: 'text' | 'email' | 'password';
+  type?: 'text' | 'email' | 'password' | 'datetime-local';
   error?: string;
   hint?: string;
   autocomplete?: string;
-  inputmode?: 'text' | 'numeric' | 'decimal' | 'email';
+  inputmode?: 'text' | 'numeric' | 'decimal' | 'email' | 'tel';
   placeholder?: string;
   required?: boolean;
   readonly?: boolean;

@@ -99,7 +99,7 @@ const daysSupply = computed(() => {
   <AppShell>
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-6">
       <h1 class="h2 mb-0">Inventory</h1>
-      <DsButton v-if="data?.showCost" @click="router.push({ name: 'inventory-add' })">Add vehicle</DsButton>
+      <DsButton v-if="data?.showCost" icon="add" @click="router.push({ name: 'inventory-add' })">Add vehicle</DsButton>
     </div>
 
     <div class="row g-4 mb-6">
