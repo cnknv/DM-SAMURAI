@@ -9,6 +9,8 @@ import DsCard from '../components/ds/DsCard.vue';
 import DsChart from '../components/ds/DsChart.vue';
 import AppShell from '../layouts/AppShell.vue';
 import { dealershipId, me } from '../session';
+import { LEAD_SOURCES, LEAD_STATUS } from './customers/customer';
+import { DEAL_STATUS } from './deals/deal';
 
 interface Dealership { id: string; name: string; timezone: string; roles: string[] }
 interface Monthly { months: { month: string; sold: number; frontGross: string | null }[]; showCost: boolean }
@@ -18,6 +20,8 @@ const dealership = ref<Dealership | null>(null);
 const problem = ref('');
 const loading = ref(false);
 const sales = ref<Monthly | null>(null);
+interface Slice { key: string; n: number }
+const pipeline = ref<{ days: number; leadStatus: Slice[]; leadSource: Slice[]; dealStatus: Slice[] } | null>(null);
 
 watch(dealershipId, async (id) => {
   dealership.value = null;
@@ -27,7 +31,11 @@ watch(dealershipId, async (id) => {
   try {
     dealership.value = await api<Dealership>('/api/dealership', { dealershipId: id });
     sales.value = null;
-    sales.value = await api<Monthly>('/api/deals/monthly', { dealershipId: id }).catch(() => null);
+    pipeline.value = null;
+    [sales.value, pipeline.value] = await Promise.all([
+      api<Monthly>('/api/deals/monthly', { dealershipId: id }).catch(() => null),
+      api<NonNullable<typeof pipeline.value>>('/api/deals/pipeline', { dealershipId: id }).catch(() => null),
+    ]);
   } catch (err) {
     problem.value = err instanceof ApiError ? err.code : 'request_failed';
   } finally {
@@ -60,6 +68,33 @@ const chartOptions = computed(() => ({
       ticks: { callback: (v: string | number) => `$${Number(v).toLocaleString('en-US')}` } } } : {}),
   },
 }));
+// Pies: each category keeps one colour whatever the counts (categorical palette, fixed order)
+const PALETTE = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'];
+const CAR_SITES = ['cars_com', 'cargurus', 'autotrader'];
+function pie(title: string, slices: Slice[], order: string[], names: Record<string, string>, group: (k: string) => string = (k) => k) {
+  const counts = new Map<string, number>();
+  for (const s of slices) counts.set(group(s.key), (counts.get(group(s.key)) ?? 0) + s.n);
+  const keys = order.filter((k) => counts.get(k));
+  const total = keys.reduce((n, k) => n + counts.get(k)!, 0);
+  return {
+    title: `${title}: ${total}`, total,
+    data: { labels: keys.map((k) => `${names[k] ?? k} (${counts.get(k)})`),
+      datasets: [{ data: keys.map((k) => counts.get(k)!), backgroundColor: keys.map((k) => PALETTE[order.indexOf(k)]!) }] },
+    label: `${title}, last 90 days: ${keys.map((k) => `${names[k] ?? k} ${counts.get(k)}`).join(', ') || 'none'}`,
+  };
+}
+const pies = computed(() => {
+  const p = pipeline.value;
+  if (!p) return [];
+  return [
+    pie('Leads by status', p.leadStatus, ['new', 'contacted', 'appointment', 'shown', 'sold', 'lost'], LEAD_STATUS),
+    pie('Leads by source', p.leadSource, ['walk_in', 'phone', 'website', 'facebook', 'car_sites', 'referral', 'other'],
+      { ...LEAD_SOURCES, car_sites: 'Car sites' }, (k) => (CAR_SITES.includes(k) ? 'car_sites' : k)),
+    pie('Deals by status', p.dealStatus, ['quote', 'contracted', 'finalized', 'cancelled'],
+      { ...DEAL_STATUS, cancelled: 'Cancelled / unwound' }, (k) => (k === 'unwound' ? 'cancelled' : k === 'funded' || k === 'pending' ? 'finalized' : k)),
+  ];
+});
+const pieOptions = { plugins: { legend: { position: 'bottom' as const } } };
 const chartLabel = computed(() => `Cars sold per month, last 12 months: ${(sales.value?.months ?? []).map((m) => `${monthLabel(m.month)} ${m.sold}`).join(', ')}`);
 </script>
 
@@ -84,6 +119,15 @@ const chartLabel = computed(() => `Cars sold per month, last 12 months: ${(sales
         <DsCard v-if="sales" :title="`Sales, last 12 months: ${totalSold} cars`">
           <DsChart :data="chartData" :options="chartOptions" :label="chartLabel" />
         </DsCard>
+
+        <div v-if="pies.length" class="row g-4">
+          <div v-for="p in pies" :key="p.title" class="col-12 md:col-4">
+            <DsCard :title="p.title" class="h-100">
+              <DsChart v-if="p.total" type="pie" :data="p.data" :options="pieOptions" :label="p.label" height="18rem" />
+              <p v-else class="fg-3 mb-0">Nothing in the last 90 days.</p>
+            </DsCard>
+          </div>
+        </div>
 
         <DsCard v-if="dealership">
           <dl class="d-flex flex-wrap column-gap-6 row-gap-2 small mb-0">

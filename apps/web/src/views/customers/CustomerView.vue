@@ -30,6 +30,7 @@ interface Detail {
   isCustomer: boolean;
   lead: { id: string; status: string; source: string; appointment_at: string | null; interested_in: string | null; lost_reason: string | null } | null;
   interests: Interest[];
+  salesperson: { id: string; name: string } | null;
 }
 
 const route = useRoute();
@@ -39,6 +40,23 @@ const leadForm = ref({ source: 'walk_in', inventoryUnitId: '', appointmentAt: ''
 const cars = ref<Record<string, string>>({});
 const visitAt = ref('');
 const leadError = ref('');
+const staff = ref<Record<string, string>>({});
+const lostReason = ref('');
+const losing = ref(false);
+async function loadStaff() {
+  if (Object.keys(staff.value).length) return;
+  const rows = await api<{ id: string; name: string }[]>('/api/staff', { dealershipId: dealershipId.value });
+  staff.value = Object.fromEntries(rows.map((u) => [u.id, u.name]));
+}
+async function assign(userId: string) {
+  leadError.value = '';
+  try {
+    await api(`/api/customers/${route.params.id}/lead/assign`, { dealershipId: dealershipId.value, body: { userId: userId || null } });
+    await load();
+  } catch {
+    leadError.value = "Couldn't change the salesperson.";
+  }
+}
 // <input type="datetime-local"> value (local time) → ISO with offset, or null
 const iso = (v: string) => (v ? new Date(v).toISOString() : null);
 const detail = ref<Detail | null>(null);
@@ -119,8 +137,10 @@ async function moveLead(status: string) {
   try {
     await api(`/api/customers/${route.params.id}/lead`, {
       dealershipId: dealershipId.value,
-      body: { status, ...(status === 'appointment' && { appointmentAt: iso(visitAt.value) }) },
+      body: { status, ...(status === 'appointment' && { appointmentAt: iso(visitAt.value) }), ...(status === 'lost' && { lostReason: lostReason.value }) },
     });
+    losing.value = false;
+    lostReason.value = '';
     await load();
   } catch {
     leadError.value = "Couldn't update the lead. Try again.";
@@ -180,6 +200,12 @@ const title = computed(() => (isNew.value ? 'Add lead' : form.value.customerType
             <div class="md:col-4"><dt class="fw-normal fg-3">Status</dt><dd class="mb-0"><DsBadge theme="info">{{ LEAD_STATUS[detail.lead.status] ?? detail.lead.status }}</DsBadge></dd></div>
             <div class="md:col-4"><dt class="fw-normal fg-3">Came from</dt><dd class="mb-0">{{ LEAD_SOURCES[detail.lead.source] ?? detail.lead.source }}</dd></div>
             <div class="md:col-4"><dt class="fw-normal fg-3">Showroom visit</dt><dd class="mb-0">{{ detail.lead.appointment_at ? formatMoment(detail.lead.appointment_at) : 'Not scheduled' }}</dd></div>
+            <div v-if="detail.lead.status === 'lost' && detail.lead.lost_reason" class="col-12"><dt class="fw-normal fg-3">Why lost</dt><dd class="mb-0">{{ detail.lead.lost_reason }}</dd></div>
+            <div class="md:col-6" @focusin="loadStaff">
+              <DsSelect :model-value="detail.salesperson?.id ?? ''" label="Salesperson"
+                :options="{ '': 'Nobody', ...(detail.salesperson ? { [detail.salesperson.id]: detail.salesperson.name } : {}), ...staff }"
+                @update:model-value="assign" />
+            </div>
           </dl>
           <p v-else class="fg-3 mb-0">Not tracked as a lead yet. Schedule a visit or mark them contacted to start.</p>
           <template v-if="!detail.isCustomer">
@@ -191,8 +217,15 @@ const title = computed(() => (isNew.value ? 'Add lead' : form.value.customerType
               <DsButton icon="finalize" :disabled="busy" @click="moveLead('shown')">They came in</DsButton>
               <DsButton v-if="!detail.lead || detail.lead.status === 'new'" variant="outline" :disabled="busy" @click="moveLead('contacted')">Mark contacted</DsButton>
               <DsButton v-if="detail.lead?.status === 'lost'" variant="outline" :disabled="busy" @click="moveLead('contacted')">Reopen</DsButton>
-              <DsButton v-else-if="detail.lead" variant="text" theme="secondary" :disabled="busy" @click="moveLead('lost')">Mark lost</DsButton>
+              <DsButton v-else-if="detail.lead && !losing" variant="text" theme="secondary" :disabled="busy" @click="losing = true">Mark lost</DsButton>
             </div>
+            <form v-if="losing" class="d-flex flex-wrap align-items-end gap-2" @submit.prevent="moveLead('lost')">
+              <div class="flex-grow-1" style="max-width: 28rem">
+                <DsInput v-model="lostReason" label="Why did we lose them?" placeholder="Bought elsewhere, credit, stopped answering…" :maxlength="200" />
+              </div>
+              <DsButton type="submit" variant="outline" :disabled="busy">Mark lost</DsButton>
+              <DsButton variant="text" theme="secondary" @click="losing = false">Cancel</DsButton>
+            </form>
             <p class="small fg-3 mb-0">They become a customer when they come in for a visit or sign for a car.</p>
           </template>
           <DsAlert v-if="leadError">{{ leadError }}</DsAlert>

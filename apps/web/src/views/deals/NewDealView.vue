@@ -14,7 +14,7 @@ import { formatMoney } from '../../format';
 import AppShell from '../../layouts/AppShell.vue';
 import { dealershipId } from '../../session';
 import CustomerFields from '../customers/CustomerFields.vue';
-import { customerBody, customerErrors, emptyCustomer, showPhone, type CustomerListRow } from '../customers/customer';
+import { customerBody, customerErrors, emptyCustomer, LEAD_SOURCES, showPhone, type CustomerListRow } from '../customers/customer';
 import { vehicleName, type InventoryRow } from '../inventory/inventory';
 
 const route = useRoute();
@@ -27,6 +27,7 @@ const search = ref('');
 const matches = ref<CustomerListRow[]>([]);
 const buyer = ref<CustomerListRow | null>(null);
 const newBuyer = ref(emptyCustomer());
+const source = ref('walk_in');
 const errors = ref<Record<string, string>>({});
 const error = ref('');
 const busy = ref(false);
@@ -96,7 +97,7 @@ async function start() {
       dealershipId: dealershipId.value,
       body: {
         inventoryUnitId: unitId.value, dealType: dealType.value,
-        ...(mode.value !== 'new' ? { buyerId: buyer.value!.id } : { newBuyer: customerBody(newBuyer.value) }),
+        ...(mode.value !== 'new' ? { buyerId: buyer.value!.id } : { newBuyer: customerBody(newBuyer.value), source: source.value }),
       },
     });
     await router.push({ name: 'deal', params: { id: res.id } });
@@ -151,7 +152,10 @@ async function start() {
               </p>
             </template>
           </template>
-          <CustomerFields v-else v-model="newBuyer" :errors="errors" compact />
+          <template v-else>
+            <CustomerFields v-model="newBuyer" :errors="errors" compact />
+            <div style="max-width: 20rem"><DsSelect v-model="source" label="Where they came from" :options="LEAD_SOURCES" /></div>
+          </template>
           </div>
         </DsTabs>
       </DsCard>

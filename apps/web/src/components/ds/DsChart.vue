@@ -1,17 +1,18 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- Chart.js wrapper: bar and line charts only (register more controllers here when a screen needs them).
+<!-- Chart.js wrapper: bar, line and pie charts (register more controllers here when a screen needs them).
      Colours follow the light/dark theme; `label` is read by screen readers in place of the canvas. -->
 <script setup lang="ts">
 import {
-  BarController, BarElement, CategoryScale, Chart, Legend, LinearScale, LineController, LineElement, PointElement, Tooltip,
+  ArcElement, BarController, BarElement, PieController, CategoryScale, Chart, Legend, LinearScale, LineController, LineElement, PointElement, Tooltip,
   type ChartData, type ChartOptions,
 } from 'chart.js';
 import { onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue';
 import { theme } from '../../theme';
 
-Chart.register(BarController, BarElement, LineController, LineElement, PointElement, CategoryScale, LinearScale, Tooltip, Legend);
+Chart.register(ArcElement, PieController, BarController, BarElement, LineController, LineElement, PointElement, CategoryScale, LinearScale, Tooltip, Legend);
 
-const props = defineProps<{ data: ChartData<'bar' | 'line'>; options?: ChartOptions<'bar'>; label: string; height?: string }>();
+const props = defineProps<{ data: ChartData<'bar' | 'line' | 'pie'>; options?: ChartOptions<'bar'> | ChartOptions<'pie'>;
+  label: string; height?: string; type?: 'bar' | 'pie' }>();
 const canvas = useTemplateRef<HTMLCanvasElement>('canvas');
 let chart: Chart | null = null;
 
@@ -23,13 +24,23 @@ function draw() {
   const grid = css.getPropertyValue('--bs-border-color').trim() || 'rgba(128,128,128,.25)';
   Chart.defaults.color = text;
   Chart.defaults.font.family = css.fontFamily;
+  if (props.type === 'pie') {
+    // slices are separated by the card's own colour
+    const surface = css.getPropertyValue('--bs-bg-1').trim() || css.backgroundColor;
+    chart = new Chart(canvas.value, {
+      type: 'pie',
+      data: { ...props.data, datasets: props.data.datasets.map((d) => ({ ...d, borderColor: surface, borderWidth: 2 })) } as ChartData<'pie'>,
+      options: { responsive: true, maintainAspectRatio: false, animation: false, ...(props.options as ChartOptions<'pie'>) },
+    });
+    return;
+  }
   chart = new Chart(canvas.value, {
     type: 'bar',
     data: props.data as ChartData<'bar'>,
     options: {
       responsive: true, maintainAspectRatio: false, animation: false,
-      ...props.options,
-      scales: Object.fromEntries(Object.entries(props.options?.scales ?? { x: {}, y: {} })
+      ...(props.options as ChartOptions<'bar'>),
+      scales: Object.fromEntries(Object.entries((props.options as ChartOptions<'bar'>)?.scales ?? { x: {}, y: {} })
         .map(([k, v]) => [k, { ...v, grid: { color: grid, ...v?.grid }, border: { color: grid } }])),
     },
   });

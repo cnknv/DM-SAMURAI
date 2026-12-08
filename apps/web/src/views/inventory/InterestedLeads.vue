@@ -17,7 +17,7 @@ import { LEAD_STATUS, showPhone, type CustomerListRow } from '../customers/custo
 const props = defineProps<{ unitId: string }>();
 const router = useRouter();
 interface Row { id: string; display_name: string; phone: string | null; email: string | null; is_customer: boolean;
-  lead_status: string; appointment_at: string | null; added_at: string; [k: string]: unknown }
+  lead_status: string; appointment_at: string | null; added_at: string; deal_status: string | null; [k: string]: unknown }
 const rows = ref<Row[]>([]);
 const error = ref('');
 const adding = ref(false);
@@ -87,7 +87,8 @@ const columns = [
         </template>
         <template #cell-phone="{ row }"><span class="text-nowrap">{{ showPhone(row.phone) }}</span></template>
         <template #cell-lead_status="{ row }">
-          <DsBadge :theme="row.is_customer ? 'success' : 'info'">{{ row.is_customer ? 'Customer' : LEAD_STATUS[row.lead_status] ?? row.lead_status }}</DsBadge>
+          <DsBadge v-if="row.deal_status" theme="success">{{ row.deal_status === 'finalized' ? 'Bought it' : 'On the deal' }}</DsBadge>
+          <DsBadge v-else :theme="row.is_customer ? 'success' : 'info'">{{ row.is_customer ? 'Customer' : LEAD_STATUS[row.lead_status] ?? row.lead_status }}</DsBadge>
         </template>
         <template #cell-appointment_at="{ row }"><span class="text-nowrap">{{ row.lead_status === 'appointment' ? formatMoment(row.appointment_at) : '' }}</span></template>
         <template #cell-added_at="{ row }">{{ formatDate(row.added_at.slice(0, 10)) }}</template>

@@ -4,7 +4,7 @@ import { toneBadge, type Tone } from '../inventory/inventory';
 
 export const DEAL_TYPES: Record<string, string> = { cash: 'Cash', outside_finance: 'Outside finance', bhph: 'Buy here pay here', wholesale: 'Wholesale' };
 export const DEAL_STATUS: Record<string, string> = {
-  quote: 'Quote', pending: 'Pending', contracted: 'Contracted', funded: 'Funded', finalized: 'Sold', unwound: 'Unwound', cancelled: 'Cancelled',
+  quote: 'Quote', pending: 'Pending', contracted: 'Signed', funded: 'Funded', finalized: 'Sold', unwound: 'Unwound', cancelled: 'Cancelled',
 };
 export const PAYMENT_METHODS = { cash: 'Cash', check: 'Check', card: 'Card', ach: 'Bank transfer (ACH)', money_order: 'Money order', wire: 'Wire' };
 export const LENDER_TYPES = { bank: 'Bank', credit_union: 'Credit union', subprime: 'Subprime lender', other: 'Other' };

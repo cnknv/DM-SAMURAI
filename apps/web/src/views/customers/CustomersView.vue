@@ -50,6 +50,7 @@ const columns = computed(() => (leads.value ? [
   { key: 'lead_source', label: 'Source' },
   { key: 'lead_status', label: 'Status' },
   { key: 'appointment_at', label: 'Visit' },
+  { key: 'salesperson', label: 'Salesperson' },
   { key: 'created_at', label: 'Added' },
 ] : [
   { key: 'customer_number', label: '#' },

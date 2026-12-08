@@ -14,7 +14,7 @@ import { dealershipId } from '../../session';
 import { STATUS_LABELS, vehicleName, type InventoryRow } from '../inventory/inventory';
 
 export interface Interest { id: string; stock_number: string; model_year: number; make: string; model: string; trim: string | null;
-  list_price: string | null; status: string; added_at: string; [k: string]: unknown }
+  list_price: string | null; status: string; added_at: string; deal_status: string | null; their_deal: boolean; [k: string]: unknown }
 const props = defineProps<{ personId: string; cars: Interest[] }>();
 const emit = defineEmits<{ changed: [] }>();
 const adding = ref(false);
@@ -69,7 +69,11 @@ const columns = [
           <span class="id fg-3"> #{{ row.stock_number }}</span>
         </template>
         <template #cell-list_price="{ row }">{{ row.list_price ? formatMoney(row.list_price, true) : '—' }}</template>
-        <template #cell-status="{ row }"><DsBadge>{{ STATUS_LABELS[row.status] ?? row.status }}</DsBadge></template>
+        <template #cell-status="{ row }">
+          <DsBadge v-if="row.deal_status && !row.their_deal" theme="warning">{{ row.status === 'sold' ? 'Sold to someone else' : 'On a deal with someone else' }}</DsBadge>
+          <DsBadge v-else-if="row.their_deal" theme="success">{{ row.status === 'sold' ? 'They bought it' : 'Their deal' }}</DsBadge>
+          <DsBadge v-else>{{ STATUS_LABELS[row.status] ?? row.status }}</DsBadge>
+        </template>
         <template #cell-actions="{ row }">
           <DsButton variant="text" theme="secondary" size="sm" :disabled="busy" :aria-label="`Remove ${vehicleName(row)}`" @click="remove(row.id)">Remove</DsButton>
         </template>

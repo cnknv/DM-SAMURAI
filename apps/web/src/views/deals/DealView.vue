@@ -28,7 +28,7 @@ interface Detail {
   deal: {
     id: string; deal_number: string; deal_type: string; status: string; selling_price: string; discount: string;
     sales_tax_rate: string | null; total_down: string; contract_date: string | null; odometer_out: number | null;
-    front_gross: string | null; back_gross: string | null; finalized_at: string | null; trade_tax_credit: boolean;
+    front_gross: string | null; back_gross: string | null; finalized_at: string | null; funded_at: string | null; trade_tax_credit: boolean;
   };
   trade: { vin: string; model_year: number; make: string; model: string; trim: string | null; exterior_color: string | null;
     odometer: number | null; allowance: string; acv: string | null; payoff_amount: string; payoff_lender: string | null;
@@ -40,7 +40,7 @@ interface Detail {
     exterior_color: string | null; odometer_in: number | null; list_price: string | null; min_price: string | null;
     total_cost: string | null; main_photo_id: string | null; floorplan_amount: string | null; floorplan_lender: string | null };
   buyer: { id: string; display_name: string; customer_number: string; phone: string | null; email: string | null; city: string | null };
-  salesperson: string | null; paymentMethod: string | null; showCost: boolean; canFinalize: boolean; missing: string[];
+  salesperson: string | null; paymentMethod: string | null; showCost: boolean; canFinalize: boolean; canSign: boolean; missing: string[];
   feeCodes: Record<string, { label: string; government: boolean }>;
 }
 
@@ -191,7 +191,9 @@ function body() {
   };
 }
 const ERRORS: Record<string, string> = {
-  deal_not_editable: 'This deal is finalized or cancelled and can no longer be changed.',
+  deal_not_editable: 'This deal is signed, finalized or cancelled, so it can no longer be changed here.',
+  deal_incomplete: "Something's still missing: reload to see what.",
+  trade_has_history: "The trade-in has been worked on since (costs, photos, a deal…), so it can't be taken out of stock. Undo that first.",
   trade_in_stock: 'The trade-in is already in stock under that VIN. Check the VIN.',
   not_allowed: "Your role can't do that.",
 };
@@ -217,24 +219,34 @@ async function save() {
     busy.value = false;
   }
 }
-async function finalize() {
-  const d = detail.value!;
-  if (!confirm(`Finalize deal ${d.deal.deal_number}? The car is marked sold and the sale is posted to the books.`)) return;
+/** A step on the deal (sign, reopen, finalize, funded, unwind): confirm, call, reload, say what happened. */
+async function step(path: string, ask: string | null, done: string, body: object = {}) {
+  if (ask && !confirm(ask)) return;
   message.value = '';
+  notice.value = '';
   busy.value = true;
   try {
-    await api(`/api/deals/${route.params.id}/finalize`, { dealershipId: dealershipId.value, body: {} });
+    await api(`/api/deals/${route.params.id}/${path}`, { dealershipId: dealershipId.value, body });
     await load();
-    notice.value = 'Deal finalized. The car is sold.';
+    notice.value = done;
   } catch (err) {
-    message.value = (err instanceof ApiError && ERRORS[err.code]) || "Couldn't finalize. Reload and check what's missing.";
+    message.value = (err instanceof ApiError && ERRORS[err.code]) || "That didn't work. Reload and try again.";
     await load();
   } finally {
     busy.value = false;
   }
 }
+const sign = () => step('sign', 'Mark the contract signed? The desk locks; a manager can reopen it.', 'Signed. The buyer is now a customer.');
+const reopen = () => step('reopen', 'Reopen the signed deal to change it? It goes back to a quote.', 'Reopened: you can change the deal again.');
+const finalize = () => step('finalize', `Finalize deal ${detail.value!.deal.deal_number}? The car is marked sold and the sale is posted to the books.`,
+  'Deal finalized. The car is sold.');
+const funded = () => step('funded', 'Mark this deal funded? The lender paid the contract.', 'Funded: the payment is recorded in the bank.');
+const unwindReason = ref('');
+const unwind = () => step('unwind', `Unwind deal ${detail.value!.deal.deal_number}? Every entry it posted is reversed and the car goes back in stock.`,
+  'Deal unwound. The car is back in stock.', { reason: unwindReason.value });
 async function cancelDeal() {
   if (!confirm('Cancel this deal? The car goes back to available.')) return;
+  message.value = '';
   busy.value = true;
   try {
     await api(`/api/deals/${route.params.id}/cancel`, { dealershipId: dealershipId.value, body: {} });
@@ -429,7 +441,7 @@ const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0'
             </dl>
           </DsCard>
 
-          <DsCard v-if="detail.deal.status === 'quote'" title="Finalize">
+          <DsCard v-if="detail.deal.status === 'quote' || detail.deal.status === 'contracted'" :title="detail.deal.status === 'quote' ? 'Next steps' : 'Signed'">
             <div class="vstack gap-3">
               <template v-if="detail.missing.length">
                 <p class="mb-0">Still needed:</p>
@@ -437,17 +449,42 @@ const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0'
                   <li v-for="m in detail.missing" :key="m">{{ m }}</li>
                 </ul>
               </template>
-              <p v-else class="mb-0">Ready. Finalizing marks the car sold and posts the sale to the books.</p>
+              <p v-else-if="detail.deal.status === 'quote'" class="mb-0">Ready. Mark it signed when the buyer signs; finalizing marks the car sold and posts the sale.</p>
+              <p v-else class="mb-0">The buyer signed: the deal is locked. Finalize it when the car is delivered.</p>
               <p v-if="detail.showCost && detail.unit.floorplan_amount && detail.unit.floorplan_amount !== '0.00'" class="small fg-3 mb-0">
                 Floored with {{ detail.unit.floorplan_lender }}: the {{ formatMoney(detail.unit.floorplan_amount) }} payoff is recorded from the bank.
               </p>
               <p v-if="dirty" class="small fg-3 mb-0">Save your changes first.</p>
-              <DsButton v-if="detail.canFinalize" icon="finalize" :disabled="busy || dirty || detail.missing.length > 0" :loading="busy" @click="finalize">Finalize deal</DsButton>
-              <p v-else class="small fg-3 mb-0">A manager finalizes the deal.</p>
+              <div class="d-flex flex-wrap gap-2">
+                <DsButton v-if="detail.deal.status === 'quote' && detail.canSign" variant="outline" :disabled="busy || dirty || detail.missing.length > 0" @click="sign">Mark signed</DsButton>
+                <DsButton v-if="detail.canFinalize" icon="finalize" :disabled="busy || dirty || detail.missing.length > 0" :loading="busy" @click="finalize">Finalize deal</DsButton>
+              </div>
+              <p v-if="!detail.canFinalize" class="small fg-3 mb-0">A manager finalizes the deal.</p>
+              <div v-if="detail.deal.status === 'contracted'" class="d-flex flex-wrap gap-2">
+                <DsButton v-if="detail.canFinalize" variant="text" theme="secondary" size="sm" :disabled="busy" @click="reopen">Reopen to change</DsButton>
+                <DsButton v-if="detail.canSign" variant="text" theme="danger" size="sm" icon="cancel" :disabled="busy" @click="cancelDeal">Cancel deal</DsButton>
+              </div>
             </div>
           </DsCard>
           <DsCard v-else-if="detail.deal.status === 'finalized'" title="Sold">
-            <p class="mb-0">Finalized {{ formatDate(detail.deal.contract_date) }}. The sale is in the books.</p>
+            <div class="vstack gap-3">
+              <p class="mb-0">Finalized {{ formatDate(detail.deal.contract_date) }}. The sale is in the books.</p>
+              <template v-if="detail.deal.deal_type === 'outside_finance'">
+                <p v-if="detail.deal.funded_at" class="mb-0">Funded by the lender {{ formatDate(detail.deal.funded_at.slice(0, 10)) }}.</p>
+                <template v-else>
+                  <p class="mb-0 fg-3">Waiting for the lender to fund the contract.</p>
+                  <div v-if="detail.canFinalize"><DsButton variant="outline" :disabled="busy" @click="funded">Mark funded</DsButton></div>
+                </template>
+              </template>
+              <form v-if="detail.canFinalize" class="vstack gap-2 border-top pt-3" @submit.prevent="unwind">
+                <DsInput v-model="unwindReason" label="Unwind this deal" placeholder="Why (e.g. financing fell through)" :maxlength="500"
+                  hint="Reverses every entry the deal posted and puts the car back in stock." />
+                <div><DsButton type="submit" variant="outline" theme="danger" :disabled="busy || unwindReason.trim().length < 3">Unwind deal</DsButton></div>
+              </form>
+            </div>
+          </DsCard>
+          <DsCard v-else-if="detail.deal.status === 'unwound'" title="Unwound">
+            <p class="mb-0">This deal was unwound: its entries are reversed and the car went back in stock.</p>
           </DsCard>
         </div>
       </div>

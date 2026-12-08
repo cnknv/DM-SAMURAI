@@ -129,7 +129,6 @@ const HISTORY = [
   ['sales.deal_trade_in', 'resulting_inventory_unit_id', 'came in as a trade-in'],
   ['sales.title_record', 'inventory_unit_id', 'a title record'],
   ['sales.recon_order', 'inventory_unit_id', 'a recon order'],
-  ['sales.lead', 'inventory_unit_id', 'a lead'],
   ['bhph.repossession', 'resale_inventory_unit_id', 'a repossession'],
   ['service.repair_order', 'inventory_unit_id', 'a repair order'],
 ] as const;

@@ -6,7 +6,7 @@ import { ApiError, type Issue } from '../../api';
 export interface CustomerListRow {
   id: string; customer_number: string; customer_type: string; display_name: string; phone: string | null; email: string | null;
   city: string | null; cars_bought: string; do_not_contact: boolean; created_at: string;
-  is_customer: boolean; lead_status: string | null; lead_source: string | null; appointment_at: string | null; interested_in: string | null;
+  is_customer: boolean; lead_status: string | null; lead_source: string | null; appointment_at: string | null; interested_in: string | null; salesperson?: string | null;
   [key: string]: unknown;
 }
 

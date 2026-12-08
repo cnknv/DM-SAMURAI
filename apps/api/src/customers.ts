@@ -100,18 +100,20 @@ export function registerCustomerRoutes(app: FastifyInstance) {
     const { kind, q, page, pageSize } = parsed.data;
     return inDealership(req, async (db) => {
       const k = kysely(db);
-      let query = k.selectFrom('master.v_customer_list');
-      if (kind) query = query.where('is_customer', '=', kind === 'customer');
+      let query = k.selectFrom('master.v_customer_list as v')
+        .leftJoin('sales.lead as sl', 'sl.id', 'v.lead_id').leftJoin('platform.app_user as au', 'au.id', 'sl.assigned_user_id');
+      if (kind) query = query.where('v.is_customer', '=', kind === 'customer');
       if (q) {
         const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
         const digits = q.replace(/\D/g, '');
         query = query.where((w) => w.or([
-          w('display_name', 'ilike', like), w('email', 'ilike', like), w('customer_number', 'ilike', q),
-          ...(digits.length >= 4 ? [w('phone', 'like', `%${digits}%`)] : []),
+          w('v.display_name', 'ilike', like), w('v.email', 'ilike', like), w('v.customer_number', 'ilike', q),
+          ...(digits.length >= 4 ? [w('v.phone', 'like', `%${digits}%`)] : []),
         ]));
       }
       const [rows, count] = await Promise.all([
-        query.selectAll().orderBy('created_at', 'desc').limit(pageSize).offset((page - 1) * pageSize).execute(),
+        query.selectAll('v').select(sql<string | null>`au.first_name || ' ' || au.last_name`.as('salesperson'))
+          .orderBy('v.created_at', 'desc').limit(pageSize).offset((page - 1) * pageSize).execute(),
         query.select((s) => s.fn.countAll<string>().as('n')).executeTakeFirstOrThrow(),
       ]);
       return { rows, total: Number(count.n), page, pageSize };
@@ -140,6 +142,10 @@ export function registerCustomerRoutes(app: FastifyInstance) {
         email: points.find((p) => p.channel === 'email')?.value ?? null, address: address ?? null, deals,
         isCustomer: !!kind?.is_customer, lead: lead ? { ...lead, interested_in: kind?.interested_in ?? null } : null,
         interests: lead ? await interestsOf(k, lead.id) : [],
+        salesperson: lead?.assigned_user_id
+          ? (await k.selectFrom('platform.app_user').select(['id', sql<string>`first_name || ' ' || last_name`.as('name')])
+            .where('id', '=', lead.assigned_user_id).executeTakeFirst()) ?? null
+          : null,
       };
     });
   });
@@ -213,6 +219,32 @@ export function registerCustomerRoutes(app: FastifyInstance) {
     });
   });
 
+  // who works the lead (anyone with a role at this rooftop)
+  app.post<{ Params: { id: string } }>('/api/customers/:id/lead/assign', async (req, reply) => {
+    if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
+    const parsed = z.object({ userId: UUID.nullable() }).safeParse(req.body);
+    if (!parsed.success) return badInput(reply, parsed.error);
+    return inDealership(req, async (db, staff) => {
+      const k = kysely(db);
+      const lead = await latestLead(k, req.params.id);
+      if (!lead) throw new HttpError(404, 'no_lead');
+      const userId = parsed.data.userId;
+      if (userId && !(await k.selectFrom('platform.user_role').select('user_id').where('user_id', '=', userId)
+        .where('dealership_id', '=', staff.dealershipId).executeTakeFirst())) throw new HttpError(400, 'not_staff_here');
+      await k.updateTable('sales.lead').set({ assigned_user_id: userId }).where('id', '=', lead.id).execute();
+      return { ok: true };
+    });
+  });
+
+  // this rooftop's active staff, for pickers (names only)
+  app.get('/api/staff', (req) =>
+    inDealership(req, (db, staff) => kysely(db).selectFrom('platform.app_user as u')
+      .select(['u.id', sql<string>`u.first_name || ' ' || u.last_name`.as('name')])
+      .where('u.is_active', '=', true)
+      .where((w) => w.exists(w.selectFrom('platform.user_role as r').select('r.user_id').whereRef('r.user_id', '=', 'u.id')
+        .where('r.dealership_id', '=', staff.dealershipId)))
+      .orderBy('u.first_name').execute()));
+
   // cars a person is interested in: on their latest lead, which is started if they have none
   app.post<{ Params: { id: string } }>('/api/customers/:id/interests', async (req, reply) => {
     if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
@@ -249,7 +281,9 @@ export function registerCustomerRoutes(app: FastifyInstance) {
         .innerJoin('sales.lead as l', 'l.id', 'li.lead_id')
         .innerJoin('master.v_customer_list as c', 'c.id', 'l.customer_id')
         .select(['c.id', 'c.display_name', 'c.phone', 'c.email', 'c.is_customer', 'l.status as lead_status', 'l.appointment_at',
-          'li.created_at as added_at'])
+          'li.created_at as added_at',
+          sql<string | null>`(SELECT d.status FROM sales.deal d WHERE d.inventory_unit_id = li.inventory_unit_id AND d.buyer_id = c.id
+                               AND d.status NOT IN ('cancelled', 'unwound') LIMIT 1)`.as('deal_status')])
         .where('li.inventory_unit_id', '=', req.params.id).orderBy('li.created_at', 'desc').execute();
       return { rows };
     });
@@ -257,7 +291,7 @@ export function registerCustomerRoutes(app: FastifyInstance) {
 }
 
 /** Links a car to a lead (once; adding it again is a no-op). */
-async function addInterest(k: Kysely<DB>, staff: Staff, leadId: string, unitId: string) {
+export async function addInterest(k: Kysely<DB>, staff: Staff, leadId: string, unitId: string) {
   await checkUnit(k, unitId);
   await k.insertInto('sales.lead_interest').values({ lead_id: leadId, inventory_unit_id: unitId, dealership_id: staff.dealershipId,
     added_by: staff.appUserId }).onConflict((oc) => oc.columns(['lead_id', 'inventory_unit_id']).doNothing()).execute();
@@ -266,10 +300,14 @@ async function addInterest(k: Kysely<DB>, staff: Staff, leadId: string, unitId: 
 /** A lead's cars, newest first, with what the screens show of each. */
 const interestsOf = (k: Kysely<DB>, leadId: string) =>
   k.selectFrom('sales.lead_interest as li').innerJoin('sales.v_inventory_list as u', 'u.id', 'li.inventory_unit_id')
-    .select(['u.id', 'u.stock_number', 'u.model_year', 'u.make', 'u.model', 'u.trim', 'u.list_price', 'u.status', 'li.created_at as added_at'])
+    .innerJoin('sales.lead as l', 'l.id', 'li.lead_id')
+    .select(['u.id', 'u.stock_number', 'u.model_year', 'u.make', 'u.model', 'u.trim', 'u.list_price', 'u.status', 'li.created_at as added_at',
+      // the car's live deal, and whether it's this person's: "on a deal with someone else" / "sold to someone else"
+      sql<string | null>`(SELECT d.status FROM sales.deal d WHERE d.inventory_unit_id = u.id AND d.status NOT IN ('cancelled', 'unwound') LIMIT 1)`.as('deal_status'),
+      sql<boolean>`EXISTS (SELECT 1 FROM sales.deal d WHERE d.inventory_unit_id = u.id AND d.status NOT IN ('cancelled', 'unwound') AND d.buyer_id = l.customer_id)`.as('their_deal')])
     .where('li.lead_id', '=', leadId).orderBy('li.created_at', 'desc').execute();
 
-const LEAD_SOURCES = ['walk_in', 'phone', 'website', 'facebook', 'cars_com', 'cargurus', 'autotrader', 'referral', 'other'] as const;
+export const LEAD_SOURCES = ['walk_in', 'phone', 'website', 'facebook', 'cars_com', 'cargurus', 'autotrader', 'referral', 'other'] as const;
 const when = z.iso.datetime({ offset: true }).transform((v) => new Date(v)).nullable().optional();
 const LeadInput = z.object({
   source: z.enum(LEAD_SOURCES),
@@ -284,8 +322,8 @@ const LeadUpdate = z.object({
 }).refine((v) => v.status !== 'appointment' || v.appointmentAt, { path: ['appointmentAt'], message: 'pick the date and time' });
 
 /** The person's newest lead (duplicates aside), if any. */
-const latestLead = (k: Kysely<DB>, customerId: string) =>
-  k.selectFrom('sales.lead').select(['id', 'status', 'source', 'appointment_at', 'wants_financing', 'lost_reason',
+export const latestLead = (k: Kysely<DB>, customerId: string) =>
+  k.selectFrom('sales.lead').select(['id', 'status', 'source', 'appointment_at', 'assigned_user_id', 'wants_financing', 'lost_reason',
     'received_at', 'first_response_at']).where('customer_id', '=', customerId).where('status', '<>', 'duplicate')
     .orderBy('received_at', 'desc').limit(1).executeTakeFirst();
 

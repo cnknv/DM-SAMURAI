@@ -6,7 +6,10 @@
 // Trade-in: sales enters the car and the allowance; a manager sets the ACV (what it's really worth).
 // At finalize the trade becomes a stock unit at ACV, its payoff is owed to the lienholder, and any
 // over-allowance (allowance above ACV) comes off the sale.
-// Not yet: F&I products, BHPH, deal paperwork (PDFs), unwinding a finalized deal.
+// Steps: quote → signed (contracted; the desk is locked) → finalized (sold, posted); outside finance is then
+// funded (the lender pays: contracts in transit → bank). A finalized deal can be unwound (every entry reversed).
+// The buyer's lead follows the deal: the car goes on their interests, signing marks the lead sold.
+// Not yet: F&I products, BHPH, deal paperwork (PDFs).
 import { todayIn } from '@dmsamurai/shared/dates';
 import { dealTotals, type DealFee } from '@dmsamurai/shared/deal';
 import { VIN } from '@dmsamurai/shared/vin';
@@ -15,7 +18,7 @@ import type { FastifyInstance } from 'fastify';
 import { sql, type Kysely } from 'kysely';
 import type { DB } from '@dmsamurai/shared/db-types';
 import { z } from 'zod';
-import { createCustomer, CustomerInput } from './customers.js';
+import { addInterest, createCustomer, CustomerInput, latestLead, LEAD_SOURCES } from './customers.js';
 import { kysely } from './kysely.js';
 import { HttpError, inDealership, type Staff } from './tenant.js';
 import { amount, badInput, calendarDate } from './validate.js';
@@ -52,6 +55,7 @@ const NewDeal = z.object({
   dealType: z.enum(['cash', 'outside_finance']),
   buyerId: UUID.nullable().optional(),
   newBuyer: z.unknown().optional(), // a CustomerInput, checked below
+  source: z.enum(LEAD_SOURCES).default('walk_in'), // where a new buyer came from (their lead's source)
 }).refine((v) => v.buyerId || v.newBuyer, { path: ['buyerId'], message: 'pick or add the buyer' });
 
 const DealUpdate = z.object({
@@ -104,6 +108,52 @@ const today = async (k: Kysely<DB>, dealershipId: string) => {
   const { timezone } = await k.selectFrom('platform.dealership').select('timezone').where('id', '=', dealershipId).executeTakeFirstOrThrow();
   return todayIn(timezone);
 };
+
+/** The buyer's lead (started if they have none) gets the car as an interest. */
+async function linkLead(k: Kysely<DB>, staff: Staff, buyerId: string, unitId: string, source: string) {
+  // a repeat buyer starts a fresh lead: their old one was sold
+  const latest = await latestLead(k, buyerId);
+  const lead = latest && latest.status !== 'sold' ? latest
+    : await k.insertInto('sales.lead').values({ dealership_id: staff.dealershipId, customer_id: buyerId, source, assigned_user_id: staff.appUserId })
+      .returning(['id']).executeTakeFirstOrThrow();
+  await addInterest(k, staff, lead.id, unitId);
+}
+
+/** Signing (or finalizing) sells the lead; undoing it (cancel, unwind) leaves them visited unless another deal still stands. */
+async function setLeadSold(k: Kysely<DB>, buyerId: string, sold: boolean) {
+  const lead = await latestLead(k, buyerId);
+  if (!lead) return;
+  if (sold) {
+    if (lead.status !== 'sold') await k.updateTable('sales.lead').set({ status: 'sold', lost_reason: null }).where('id', '=', lead.id).execute();
+    return;
+  }
+  const other = await k.selectFrom('sales.deal').select('id').where('buyer_id', '=', buyerId)
+    .where('status', 'in', ['contracted', 'funded', 'finalized']).executeTakeFirst();
+  // every lead of theirs, not just the newest: an older lead's sale is undone too
+  if (!other) await k.updateTable('sales.lead').set({ status: 'shown' }).where('customer_id', '=', buyerId).where('status', '=', 'sold').execute();
+}
+
+/** Reverses every entry the deal posted that isn't reversed yet (sale, funding); returns the originals' lines. */
+async function reverseDealEntries(k: Kysely<DB>, staff: Staff, dealId: string, date: string, why: string) {
+  const entries = await k.selectFrom('platform.accounting_entry as e').select(['e.id', 'e.journal_code', 'e.description'])
+    .where('e.source_type', '=', 'deal').where('e.source_id', '=', dealId).where('e.reverses_entry_id', 'is', null)
+    .where((w) => w.not(w.exists(w.selectFrom('platform.accounting_entry as r').select('r.id').whereRef('r.reverses_entry_id', '=', 'e.id'))))
+    .execute();
+  const all: { posting_code: string; debit: string; credit: string }[] = [];
+  for (const e of entries) {
+    const { id } = await k.insertInto('platform.accounting_entry').values({
+      dealership_id: staff.dealershipId, journal_code: e.journal_code, accounting_date: date, source_type: 'deal', source_id: dealId,
+      reverses_entry_id: e.id, description: `Reversal (${why}): ${e.description ?? ''}`.trim(),
+    }).returning('id').executeTakeFirstOrThrow();
+    const lines = await k.selectFrom('platform.accounting_line').select(['posting_code', 'control_number', 'debit', 'credit', 'memo'])
+      .where('entry_id', '=', e.id).execute();
+    await k.insertInto('platform.accounting_line').values(lines.map((l) => ({
+      entry_id: id, posting_code: l.posting_code, control_number: l.control_number, debit: l.credit, credit: l.debit, memo: l.memo,
+    }))).execute();
+    all.push(...lines);
+  }
+  return all;
+}
 
 async function outbox(k: Kysely<DB>, dealershipId: string, type: string, aggregate: string, id: string, payload: object) {
   await k.insertInto('platform.outbox_event').values({
@@ -159,7 +209,7 @@ async function loadDeal(k: Kysely<DB>, id: string, staff: Staff, allFigures = fa
     gross: showCost
       ? toCents(money(totals.vehiclePrice).plus(money(totals.dealerFees)).minus(money(unit.total_cost ?? '0')).minus(overAllowance))
       : null,
-    showCost, canFinalize: has(staff, CLOSERS), feeCodes: FEE_CODES,
+    showCost, canFinalize: has(staff, CLOSERS), canSign: has(staff, DESK), feeCodes: FEE_CODES,
   };
 }
 
@@ -236,6 +286,7 @@ export function registerDealRoutes(app: FastifyInstance) {
         ? (await k.selectFrom('master.customer').select('id').where('id', '=', input.buyerId).executeTakeFirst())?.id
         : (await createCustomer(k, staff.dealershipId, newBuyer!)).id;
       if (!buyerId) throw new HttpError(404, 'buyer_not_found');
+      await linkLead(k, staff, buyerId, unit.id, input.source);
 
       const rooftop = await k.selectFrom('platform.dealership').select(['default_doc_fee', 'sales_tax_rate', 'state'])
         .where('id', '=', staff.dealershipId).executeTakeFirstOrThrow();
@@ -354,10 +405,11 @@ export function registerDealRoutes(app: FastifyInstance) {
     return inDealership(req, async (db, staff) => {
       requireRole(staff, DESK);
       const k = kysely(db);
-      const deal = await k.selectFrom('sales.deal').select(['id', 'status', 'inventory_unit_id']).where('id', '=', req.params.id).forUpdate().executeTakeFirst();
+      const deal = await k.selectFrom('sales.deal').select(['id', 'status', 'inventory_unit_id', 'buyer_id']).where('id', '=', req.params.id).forUpdate().executeTakeFirst();
       if (!deal) throw new HttpError(404, 'not_found');
-      if (deal.status !== 'quote') throw new HttpError(409, 'deal_not_editable');
+      if (deal.status !== 'quote' && deal.status !== 'contracted') throw new HttpError(409, 'deal_not_editable');
       await k.updateTable('sales.deal').set({ status: 'cancelled', updated_at: sql`now()` }).where('id', '=', deal.id).execute();
+      await setLeadSold(k, deal.buyer_id, false);
       await k.updateTable('sales.inventory_unit').set({ status: 'available', updated_at: sql`now()` })
         .where('id', '=', deal.inventory_unit_id).where('status', '=', 'pending_sale').execute();
       await outbox(k, staff.dealershipId, 'inventory.unit_updated', 'inventory_unit', deal.inventory_unit_id, { status: 'available' });
@@ -371,10 +423,10 @@ export function registerDealRoutes(app: FastifyInstance) {
     return inDealership(req, async (db, staff) => {
       requireRole(staff, CLOSERS);
       const k = kysely(db);
-      const locked = await k.selectFrom('sales.deal').select(['id', 'status', 'inventory_unit_id'])
+      const locked = await k.selectFrom('sales.deal').select(['id', 'status', 'inventory_unit_id', 'buyer_id'])
         .where('id', '=', req.params.id).forUpdate().executeTakeFirst();
       if (!locked) throw new HttpError(404, 'not_found');
-      if (locked.status !== 'quote') throw new HttpError(409, 'deal_not_editable');
+      if (locked.status !== 'quote' && locked.status !== 'contracted') throw new HttpError(409, 'deal_not_editable');
       await k.selectFrom('sales.inventory_unit').select('id').where('id', '=', locked.inventory_unit_id).forUpdate().execute();
 
       const d = await loadDeal(k, locked.id, staff, true);
@@ -456,9 +508,129 @@ export function registerDealRoutes(app: FastifyInstance) {
         ...(floorplan !== '0' ? { floorplan_amount: '0' } : {}),
       }).where('id', '=', locked.inventory_unit_id).execute();
 
+      await setLeadSold(k, locked.buyer_id, true);
       await outbox(k, staff.dealershipId, 'deal.finalized', 'deal', d.deal.id, { dealNumber: dealNo, stockNumber: stock, dealType: d.deal.deal_type });
       await outbox(k, staff.dealershipId, 'inventory.unit_sold', 'inventory_unit', locked.inventory_unit_id, { stockNumber: stock, soldDate: d.deal.contract_date });
       return { ok: true, frontGross, tradeStockNumber: tradeStock };
+    });
+  });
+
+  // Sign: the buyer signed the contract. The desk locks (a closer can reopen it); the lead is sold.
+  app.post<{ Params: { id: string } }>('/api/deals/:id/sign', (req, reply) => {
+    if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
+    return inDealership(req, async (db, staff) => {
+      requireRole(staff, DESK);
+      const k = kysely(db);
+      const deal = await k.selectFrom('sales.deal').select(['id', 'status', 'buyer_id', 'deal_number']).where('id', '=', req.params.id).forUpdate().executeTakeFirst();
+      if (!deal) throw new HttpError(404, 'not_found');
+      if (deal.status !== 'quote') throw new HttpError(409, 'deal_not_editable');
+      const d = await loadDeal(k, deal.id, staff, true);
+      const todo = missing(d, d.unit.odometer_in);
+      if (todo.length) return reply.code(409).send({ error: 'deal_incomplete', missing: todo });
+      await k.updateTable('sales.deal').set({ status: 'contracted', updated_at: sql`now()` }).where('id', '=', deal.id).execute();
+      await setLeadSold(k, deal.buyer_id, true);
+      await outbox(k, staff.dealershipId, 'deal.contracted', 'deal', deal.id, { dealNumber: deal.deal_number });
+      return { ok: true };
+    });
+  });
+
+  // Reopen a signed deal to change it (back to quote). Closers only: the signed terms change.
+  app.post<{ Params: { id: string } }>('/api/deals/:id/reopen', (req) => {
+    if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
+    return inDealership(req, async (db, staff) => {
+      requireRole(staff, CLOSERS);
+      const k = kysely(db);
+      const deal = await k.selectFrom('sales.deal').select(['id', 'status']).where('id', '=', req.params.id).forUpdate().executeTakeFirst();
+      if (!deal) throw new HttpError(404, 'not_found');
+      if (deal.status !== 'contracted') throw new HttpError(409, 'deal_not_signed');
+      await k.updateTable('sales.deal').set({ status: 'quote', updated_at: sql`now()` }).where('id', '=', deal.id).execute();
+      return { ok: true };
+    });
+  });
+
+  // Funded: the outside lender paid the contract. Contracts in transit → bank.
+  app.post<{ Params: { id: string } }>('/api/deals/:id/funded', (req) => {
+    if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
+    return inDealership(req, async (db, staff) => {
+      requireRole(staff, CLOSERS);
+      const k = kysely(db);
+      const deal = await k.selectFrom('sales.deal').select(['id', 'status', 'deal_type', 'deal_number', 'funded_at'])
+        .where('id', '=', req.params.id).forUpdate().executeTakeFirst();
+      if (!deal) throw new HttpError(404, 'not_found');
+      if (deal.status !== 'finalized' || deal.deal_type !== 'outside_finance' || deal.funded_at) throw new HttpError(409, 'deal_not_fundable');
+      // what the lender owes is what the sale put in contracts in transit
+      const { owed } = await k.selectFrom('platform.accounting_line as l').innerJoin('platform.accounting_entry as e', 'e.id', 'l.entry_id')
+        .select((s) => s.fn.coalesce(s.fn.sum<string>(sql`l.debit - l.credit`), sql<string>`0`).as('owed'))
+        .where('e.source_type', '=', 'deal').where('e.source_id', '=', deal.id).where('l.posting_code', '=', 'CONTRACTS_IN_TRANSIT')
+        .executeTakeFirstOrThrow();
+      const amount = toCents(money(String(owed)));
+      const date = await today(k, staff.dealershipId);
+      if (money(amount).gt(0)) {
+        const { id: entryId } = await k.insertInto('platform.accounting_entry').values({
+          dealership_id: staff.dealershipId, journal_code: 'CASH', accounting_date: date, source_type: 'deal', source_id: deal.id,
+          description: `Deal ${deal.deal_number} funded by the lender`,
+        }).returning('id').executeTakeFirstOrThrow();
+        await k.insertInto('platform.accounting_line').values([
+          { entry_id: entryId, posting_code: 'BANK', control_number: deal.deal_number, debit: amount, credit: '0' },
+          { entry_id: entryId, posting_code: 'CONTRACTS_IN_TRANSIT', control_number: deal.deal_number, debit: '0', credit: amount },
+        ]).execute();
+      }
+      await k.updateTable('sales.deal').set({ funded_at: sql`now()`, updated_at: sql`now()` }).where('id', '=', deal.id).execute();
+      await k.updateTable('sales.deal_outside_financing').set({ contract_status: 'funded' }).where('deal_id', '=', deal.id).execute();
+      await outbox(k, staff.dealershipId, 'deal.funded', 'deal', deal.id, { dealNumber: deal.deal_number, amount });
+      return { ok: true, amount };
+    });
+  });
+
+  // Unwind a sold deal: every entry reversed, the car back in stock, the trade-in (if untouched) out of stock.
+  app.post<{ Params: { id: string } }>('/api/deals/:id/unwind', async (req, reply) => {
+    if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
+    const parsed = z.object({ reason: z.string().trim().min(3).max(500) }).safeParse(req.body);
+    if (!parsed.success) return badInput(reply, parsed.error);
+    return inDealership(req, async (db, staff) => {
+      requireRole(staff, CLOSERS);
+      const k = kysely(db);
+      const deal = await k.selectFrom('sales.deal').select(['id', 'status', 'inventory_unit_id', 'buyer_id', 'deal_number'])
+        .where('id', '=', req.params.id).forUpdate().executeTakeFirst();
+      if (!deal) throw new HttpError(404, 'not_found');
+      if (deal.status !== 'finalized') throw new HttpError(409, 'deal_not_finalized');
+
+      // the trade-in can only leave stock if nothing has happened to it since
+      const trade = await k.selectFrom('sales.deal_trade_in as t').leftJoin('sales.inventory_unit as iu', 'iu.id', 't.resulting_inventory_unit_id')
+        .select(['t.id', 'iu.id as unit_id', 'iu.stock_number', 'iu.status', 'iu.acquisition_id']).where('t.deal_id', '=', deal.id).executeTakeFirst();
+      if (trade?.unit_id) {
+        const used = await sql<{ n: number }>`SELECT
+            (SELECT count(*) FROM sales.deal WHERE inventory_unit_id = ${trade.unit_id})
+          + (SELECT count(*) FROM sales.inventory_cost_entry WHERE inventory_unit_id = ${trade.unit_id})
+          + (SELECT count(*) FROM sales.inventory_photo WHERE inventory_unit_id = ${trade.unit_id})
+          + (SELECT count(*) FROM sales.recon_order WHERE inventory_unit_id = ${trade.unit_id})
+          + (SELECT count(*) FROM service.repair_order WHERE inventory_unit_id = ${trade.unit_id})
+          + (SELECT count(*) FROM sales.title_record WHERE inventory_unit_id = ${trade.unit_id}) AS n`.execute(k);
+        if (used.rows[0]!.n > 0) return reply.code(409).send({ error: 'trade_has_history', stockNumber: trade.stock_number });
+      }
+
+      const date = await today(k, staff.dealershipId);
+      const lines = await reverseDealEntries(k, staff, deal.id, date, `deal ${deal.deal_number} unwound`);
+      // a floored car's payoff is owed again
+      const floorplan = lines.filter((l) => l.posting_code === 'FLOORPLAN_PAYABLE').reduce((a, l) => a.plus(money(l.debit)), money('0'));
+      await k.updateTable('sales.inventory_unit').set({
+        status: 'available', sold_date: null, updated_at: sql`now()`, ...(floorplan.gt(0) ? { floorplan_amount: toCents(floorplan) } : {}),
+      }).where('id', '=', deal.inventory_unit_id).execute();
+      if (trade?.unit_id) {
+        await k.updateTable('sales.deal_trade_in').set({ resulting_inventory_unit_id: null }).where('id', '=', trade.id).execute();
+        await k.deleteFrom('sales.inventory_unit').where('id', '=', trade.unit_id).execute();
+        if (trade.acquisition_id) await k.deleteFrom('sales.vehicle_acquisition').where('id', '=', trade.acquisition_id).execute();
+        await outbox(k, staff.dealershipId, 'inventory.unit_deleted', 'inventory_unit', trade.unit_id, { stockNumber: trade.stock_number });
+      }
+      await k.updateTable('sales.deal').set({ status: 'unwound', updated_at: sql`now()` }).where('id', '=', deal.id).execute();
+      await setLeadSold(k, deal.buyer_id, false);
+      await k.insertInto('platform.audit_log').values({
+        dealership_id: staff.dealershipId, user_id: staff.appUserId, table_name: 'deal', record_id: deal.id, action: 'update',
+        changed_fields: JSON.stringify({ status: 'unwound', reason: parsed.data.reason, reversed_lines: lines.length }),
+      }).execute();
+      await outbox(k, staff.dealershipId, 'deal.unwound', 'deal', deal.id, { dealNumber: deal.deal_number });
+      await outbox(k, staff.dealershipId, 'inventory.unit_updated', 'inventory_unit', deal.inventory_unit_id, { status: 'available' });
+      return { ok: true };
     });
   });
 
@@ -475,6 +647,21 @@ export function registerDealRoutes(app: FastifyInstance) {
          GROUP BY m ORDER BY m`.execute(k);
       const showCost = has(staff, COST_VIEWERS);
       return { months: rows.map((r) => ({ month: r.month, sold: r.sold, frontGross: showCost ? r.front_gross : null })), showCost };
+    }));
+
+  // Home pies: leads (by status, by source) and deals (by status) started in the last 90 days at this rooftop
+  app.get('/api/deals/pipeline', (req) =>
+    inDealership(req, async (db, staff) => {
+      const k = kysely(db);
+      const since = `${await today(k, staff.dealershipId)}`;
+      const count = (table: 'sales.lead' | 'sales.deal', col: 'status' | 'source', at: 'received_at' | 'created_at') =>
+        sql<{ key: string; n: number }>`SELECT ${sql.ref(col)} AS key, count(*)::int AS n FROM ${sql.table(table)}
+          WHERE ${sql.ref(at)} >= ${since}::date - 90 ${table === 'sales.lead' ? sql`AND status <> 'duplicate'` : sql``}
+          GROUP BY 1 ORDER BY 2 DESC`.execute(k).then((r) => r.rows);
+      const [leadStatus, leadSource, dealStatus] = await Promise.all([
+        count('sales.lead', 'status', 'received_at'), count('sales.lead', 'source', 'received_at'), count('sales.deal', 'status', 'created_at'),
+      ]);
+      return { days: 90, leadStatus, leadSource, dealStatus };
     }));
 
   // Finance sources for outside-finance deals (the group's own list plus shared ones)
