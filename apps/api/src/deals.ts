@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Deal desk (build step 3, first part): cash and outside-finance retail deals.
+// Deal desk: cash, outside-finance and BHPH (buy here, pay here) retail deals.
 // A deal starts as a quote on one car (the car shows "pending sale"); the desk sets price, fees, tax,
 // down payment and the lender's terms; a manager finalizes it. Finalizing marks the car sold and
 // posts one balanced entry (CLAUDE.md rule 6) plus outbox events (rule 7), all in one transaction.
@@ -9,9 +9,12 @@
 // Steps: quote → signed (contracted; the desk is locked) → finalized (sold, posted); outside finance is then
 // funded (the lender pays: contracts in transit → bank). A finalized deal can be unwound (every entry reversed).
 // The buyer's lead follows the deal: the car goes on their interests, signing marks the lead sold.
-// Not yet: F&I products, BHPH, deal paperwork (PDFs).
+// BHPH: the desk sets the loan terms (sales.deal_bhph_terms); finalizing makes the loan (bhph.loan_account, its schedule and
+// its origination ledger row) and posts the amount financed to notes receivable. Loans themselves are in loans.ts.
+// Paperwork (bill of sale, Buyers Guide, privacy notice, installment contract) is in paperwork.ts. Not yet: F&I products.
 import { todayIn } from '@dmsamurai/shared/dates';
 import { dealTotals, type DealFee } from '@dmsamurai/shared/deal';
+import { FREQUENCIES, planLoan, type Frequency } from '@dmsamurai/shared/loan';
 import { VIN } from '@dmsamurai/shared/vin';
 import { money, toCents } from '@dmsamurai/shared/money';
 import type { FastifyInstance } from 'fastify';
@@ -23,11 +26,11 @@ import { kysely } from './kysely.js';
 import { HttpError, inDealership, type Staff } from './tenant.js';
 import { amount, badInput, calendarDate } from './validate.js';
 
-const DESK = ['owner', 'manager', 'office', 'sales', 'f_and_i'];      // build and change quotes
+export const DESK = ['owner', 'manager', 'office', 'sales', 'f_and_i'];      // build and change quotes
 const CLOSERS = ['owner', 'manager', 'office', 'f_and_i'];            // finalize: posts to the books
 const COST_VIEWERS = ['owner', 'manager', 'office', 'f_and_i'];       // see cost and gross
-const has = (staff: Staff, roles: string[]) => staff.roles.some((r) => roles.includes(r));
-function requireRole(staff: Staff, roles: string[]) {
+export const has = (staff: Staff, roles: string[]) => staff.roles.some((r) => roles.includes(r));
+export function requireRole(staff: Staff, roles: string[]) {
   if (!has(staff, roles)) throw new HttpError(403, 'not_allowed');
 }
 
@@ -52,14 +55,14 @@ const ListQuery = z.object({
 
 const NewDeal = z.object({
   inventoryUnitId: UUID,
-  dealType: z.enum(['cash', 'outside_finance']),
+  dealType: z.enum(['cash', 'outside_finance', 'bhph']),
   buyerId: UUID.nullable().optional(),
   newBuyer: z.unknown().optional(), // a CustomerInput, checked below
   source: z.enum(LEAD_SOURCES).default('walk_in'), // where a new buyer came from (their lead's source)
 }).refine((v) => v.buyerId || v.newBuyer, { path: ['buyerId'], message: 'pick or add the buyer' });
 
 const DealUpdate = z.object({
-  dealType: z.enum(['cash', 'outside_finance']),
+  dealType: z.enum(['cash', 'outside_finance', 'bhph']),
   sellingPrice: price,
   discount: price.default('0'),
   taxRatePercent: amount('25', 4),
@@ -81,6 +84,14 @@ const DealUpdate = z.object({
     firstPaymentDate: calendarDate.nullable().optional(),
     lenderDiscount: price.nullable().optional(),
     approvalNumber: z.string().trim().max(50).nullable().optional(),
+  }).nullable().optional(),
+  bhph: z.object({
+    apr: amount('99.9999', 4),
+    payments: z.number().int().min(1).max(520),
+    frequency: z.enum(FREQUENCIES),
+    firstDueDate: calendarDate,
+    lateFeeAmount: price.nullable().optional(),
+    lateFeeGraceDays: z.number().int().min(0).max(60).nullable().optional(),
   }).nullable().optional(),
   tradeTaxCredit: z.boolean().default(true),
   trade: z.object({
@@ -104,7 +115,7 @@ const DealUpdate = z.object({
   if (money(v.discount).gt(money(v.sellingPrice))) ctx.addIssue({ code: 'custom', path: ['discount'], message: 'more than the price' });
 });
 
-const today = async (k: Kysely<DB>, dealershipId: string) => {
+export const today = async (k: Kysely<DB>, dealershipId: string) => {
   const { timezone } = await k.selectFrom('platform.dealership').select('timezone').where('id', '=', dealershipId).executeTakeFirstOrThrow();
   return todayIn(timezone);
 };
@@ -155,14 +166,14 @@ async function reverseDealEntries(k: Kysely<DB>, staff: Staff, dealId: string, d
   return all;
 }
 
-async function outbox(k: Kysely<DB>, dealershipId: string, type: string, aggregate: string, id: string, payload: object) {
+export async function outbox(k: Kysely<DB>, dealershipId: string, type: string, aggregate: string, id: string, payload: object) {
   await k.insertInto('platform.outbox_event').values({
     dealership_id: dealershipId, event_type: type, aggregate_type: aggregate, aggregate_id: id, payload: JSON.stringify(payload),
   }).execute();
 }
 
 /** Everything the desk shows for one deal; cost and gross only for COST_VIEWERS. */
-async function loadDeal(k: Kysely<DB>, id: string, staff: Staff, allFigures = false) {
+export async function loadDeal(k: Kysely<DB>, id: string, staff: Staff, allFigures = false) {
   const deal = await k.selectFrom('sales.deal').selectAll().where('id', '=', id).executeTakeFirst();
   if (!deal) throw new HttpError(404, 'not_found');
   const [fees, financing, unit, buyer, salesperson, trade] = await Promise.all([
@@ -197,8 +208,14 @@ async function loadDeal(k: Kysely<DB>, id: string, staff: Staff, allFigures = fa
   const showCost = allFigures || has(staff, COST_VIEWERS);
   // allowance above what the trade is worth is a discount in disguise: it comes off the gross
   const overAllowance = trade?.acv != null ? money(trade.allowance).minus(money(trade.acv)) : money('0');
-  const payment = await k.selectFrom('sales.deal_payment').select('method').where('deal_id', '=', id)
-    .where('payment_type', '=', 'down_payment').executeTakeFirst();
+  const [payment, bhph, loan, stateRule] = await Promise.all([
+    k.selectFrom('sales.deal_payment').select('method').where('deal_id', '=', id).where('payment_type', '=', 'down_payment').executeTakeFirst(),
+    k.selectFrom('sales.deal_bhph_terms').selectAll().where('deal_id', '=', id).executeTakeFirst(),
+    k.selectFrom('bhph.loan_account').select(['id', 'account_number', 'status']).where('deal_id', '=', id).executeTakeFirst(),
+    k.selectFrom('platform.dealership as d').innerJoin('bhph.state_rule as r', 'r.state', 'd.state')
+      .select(['r.state', 'r.max_apr', 'r.late_fee_max_amount', 'r.late_fee_max_pct', 'r.late_fee_grace_days'])
+      .where('d.id', '=', staff.dealershipId).executeTakeFirst(),
+  ]);
   return {
     deal: showCost ? deal : { ...deal, vehicle_cost_snapshot: null, front_gross: null, back_gross: null },
     fees, financing: financing ?? null, buyer, salesperson: salesperson?.name ?? null, totals,
@@ -210,7 +227,17 @@ async function loadDeal(k: Kysely<DB>, id: string, staff: Staff, allFigures = fa
       ? toCents(money(totals.vehiclePrice).plus(money(totals.dealerFees)).minus(money(unit.total_cost ?? '0')).minus(overAllowance))
       : null,
     showCost, canFinalize: has(staff, CLOSERS), canSign: has(staff, DESK), feeCodes: FEE_CODES,
+    bhph: bhph ?? null, loan: loan ?? null, stateRule: stateRule ?? null,
+    loanPlan: deal.deal_type === 'bhph' ? bhphPlan(bhph, deal.contract_date, totals.balanceDue) : null,
   };
+}
+
+/** The schedule and TILA figures for a BHPH deal's terms; null until there are terms, a contract date and an amount to finance. */
+export function bhphPlan(t: { apr: string; number_of_payments: number; payment_frequency: string; first_due_date: string } | undefined | null,
+  contractDate: string | null, principal: string) {
+  if (!t || !contractDate || !money(principal).gt(0) || t.first_due_date <= contractDate) return null;
+  return planLoan({ principal, aprPercent: t.apr, payments: t.number_of_payments, frequency: t.payment_frequency as Frequency,
+    contractDate, firstDueDate: t.first_due_date });
 }
 
 /** What's still missing before the deal can be finalized (empty = ready). */
@@ -226,6 +253,21 @@ function missing(d: Awaited<ReturnType<typeof loadDeal>>, odometerIn: number | n
     const f = d.financing;
     if (!f?.lender_id) out.push('lender');
     if (!f?.term_months || !f.payment || money(f.payment).isZero()) out.push('term and payment from the lender');
+    if (!money(d.totals.balanceDue).gt(0)) out.push('an amount to finance');
+  }
+  if (d.deal.deal_type === 'bhph') {
+    const t = d.bhph;
+    const rule = d.stateRule;
+    if (!t) out.push('loan terms (APR, number of payments, first due date)');
+    else {
+      if (d.deal.contract_date && t.first_due_date <= d.deal.contract_date) out.push('a first due date after the contract date');
+      if (rule?.max_apr != null && money(t.apr).gt(money(rule.max_apr))) out.push(`an APR within ${rule.state}'s maximum of ${money(rule.max_apr).toString()} %`);
+      if (rule?.late_fee_max_amount != null && t.late_fee_amount != null && money(t.late_fee_amount).gt(money(rule.late_fee_max_amount))) {
+        out.push(`a late fee within ${rule.state}'s maximum of $${rule.late_fee_max_amount}`);
+      }
+      if (rule?.late_fee_grace_days != null && t.late_fee_amount != null && money(t.late_fee_amount).gt(0)
+        && (t.late_fee_grace_days ?? 0) < rule.late_fee_grace_days) out.push(`at least ${rule.late_fee_grace_days} grace days before a late fee (${rule.state})`);
+    }
     if (!money(d.totals.balanceDue).gt(0)) out.push('an amount to finance');
   }
   return out;
@@ -256,8 +298,12 @@ export function registerDealRoutes(app: FastifyInstance) {
     if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
     return inDealership(req, async (db, staff) => {
       const k = kysely(db);
-      const d = await loadDeal(k, req.params.id, staff);
-      return { ...d, missing: missing(d, d.unit.odometer_in) };
+      const [d, documents] = await Promise.all([
+        loadDeal(k, req.params.id, staff),
+        // the rooftop's own documents, for the Paperwork card
+        k.selectFrom('sales.custom_document').select(['id', 'title']).orderBy('title').execute(),
+      ]);
+      return { ...d, missing: missing(d, d.unit.odometer_in), documents };
     });
   });
 
@@ -344,7 +390,7 @@ export function registerDealRoutes(app: FastifyInstance) {
       if (money(t.balanceDue).lt(0)) {
         return reply.code(400).send({ error: 'invalid_input', issues: [{ path: 'downPayment', message: 'more than what is owed' }] });
       }
-      const financed = v.dealType === 'outside_finance' ? t.balanceDue : null;
+      const financed = v.dealType === 'cash' ? null : t.balanceDue;
 
       await k.updateTable('sales.deal').set({
         deal_type: v.dealType, selling_price: v.sellingPrice, discount: v.discount, sales_tax_rate: v.taxRatePercent,
@@ -394,6 +440,14 @@ export function registerDealRoutes(app: FastifyInstance) {
           deal_id: deal.id, lender_id: f.lenderId, amount_financed: t.balanceDue, apr: f.apr ?? null,
           term_months: f.termMonths ?? 1, payment: f.payment ?? '0', first_payment_date: f.firstPaymentDate ?? null,
           lender_discount: f.lenderDiscount ?? null, approval_number: f.approvalNumber ?? null, contract_status: 'approved',
+        }).execute();
+      }
+      await k.deleteFrom('sales.deal_bhph_terms').where('deal_id', '=', deal.id).execute();
+      const b = v.bhph;
+      if (v.dealType === 'bhph' && b) {
+        await k.insertInto('sales.deal_bhph_terms').values({
+          deal_id: deal.id, apr: b.apr, number_of_payments: b.payments, payment_frequency: b.frequency, first_due_date: b.firstDueDate,
+          late_fee_amount: b.lateFeeAmount ?? null, late_fee_grace_days: b.lateFeeGraceDays ?? null,
         }).execute();
       }
       return { ok: true };
@@ -470,6 +524,33 @@ export function registerDealRoutes(app: FastifyInstance) {
           { stockNumber: tradeStock, vin: tr.vin, status: 'in_recon', listPrice: null, source: 'trade_in' });
       }
 
+      // BHPH: the loan, its schedule and its first ledger row; the amount financed goes to notes receivable
+      let loanNo: string | null = null;
+      if (d.deal.deal_type === 'bhph') {
+        const terms = d.bhph!;
+        const plan = d.loanPlan!;
+        const { rows: [n] } = await sql<{ n: string }>`SELECT platform.next_document_number('loan')::text AS n`.execute(k);
+        loanNo = `L${n!.n}`;
+        const unitRow = await k.selectFrom('sales.inventory_unit').select('vehicle_id').where('id', '=', locked.inventory_unit_id).executeTakeFirstOrThrow();
+        const loan = await k.insertInto('bhph.loan_account').values({
+          dealership_id: staff.dealershipId, account_number: loanNo, deal_id: d.deal.id, borrower_id: locked.buyer_id,
+          vehicle_id: unitRow.vehicle_id, contract_date: d.deal.contract_date!, principal: t.balanceDue, apr: terms.apr,
+          finance_charge: plan.financeCharge, total_of_payments: plan.totalOfPayments, payment_frequency: terms.payment_frequency,
+          payment_amount: plan.payment, number_of_payments: terms.number_of_payments, first_due_date: terms.first_due_date,
+          maturity_date: plan.maturityDate, late_fee_amount: terms.late_fee_amount, late_fee_grace_days: terms.late_fee_grace_days,
+          principal_balance: t.balanceDue, next_due_date: terms.first_due_date, interest_accrued_through: d.deal.contract_date,
+        }).returning('id').executeTakeFirstOrThrow();
+        await k.insertInto('bhph.payment_schedule').values(plan.schedule.map((s) => ({
+          loan_account_id: loan.id, installment_no: s.n, due_date: s.dueDate, amount_due: s.payment, principal_part: s.principal, interest_part: s.interest,
+        }))).execute();
+        await k.insertInto('bhph.loan_ledger').values({
+          loan_account_id: loan.id, txn_type: 'origination', effective_date: d.deal.contract_date!, principal_delta: t.balanceDue,
+          principal_balance_after: t.balanceDue, interest_due_after: '0', fees_due_after: '0', memo: `Deal ${dealNo}`, created_by: staff.appUserId,
+        }).execute();
+        await outbox(k, staff.dealershipId, 'loan.created', 'loan_account', loan.id,
+          { accountNumber: loanNo, dealNumber: dealNo, principal: t.balanceDue, payment: plan.payment, frequency: terms.payment_frequency });
+      }
+
       const { id: entryId } = await k.insertInto('platform.accounting_entry').values({
         dealership_id: staff.dealershipId, journal_code: 'SALES', accounting_date: d.deal.contract_date!,
         source_type: 'deal', source_id: d.deal.id, description: `Deal ${dealNo}, stock #${stock}, ${d.buyer.display_name}`,
@@ -478,7 +559,9 @@ export function registerDealRoutes(app: FastifyInstance) {
         ({ entry_id: entryId, posting_code: code, control_number: control, debit, credit });
       const lines = [
         line('CASH', d.buyer.customer_number, t.downPayment, '0'),
-        line('CONTRACTS_IN_TRANSIT', dealNo, toCents(money(t.balanceDue).minus(money(discount))), '0'),
+        loanNo
+          ? line('BHPH_NOTES_RECV', loanNo, t.balanceDue, '0')
+          : line('CONTRACTS_IN_TRANSIT', dealNo, toCents(money(t.balanceDue).minus(money(discount))), '0'),
         line('LENDER_DISCOUNT', dealNo, toCents(money(discount)), '0'),
         line('VEHICLE_SALES_RETAIL', stock, '0', t.vehiclePrice),
         line('DOC_FEE_INCOME', stock, '0', t.dealerFees),
@@ -511,7 +594,7 @@ export function registerDealRoutes(app: FastifyInstance) {
       await setLeadSold(k, locked.buyer_id, true);
       await outbox(k, staff.dealershipId, 'deal.finalized', 'deal', d.deal.id, { dealNumber: dealNo, stockNumber: stock, dealType: d.deal.deal_type });
       await outbox(k, staff.dealershipId, 'inventory.unit_sold', 'inventory_unit', locked.inventory_unit_id, { stockNumber: stock, soldDate: d.deal.contract_date });
-      return { ok: true, frontGross, tradeStockNumber: tradeStock };
+      return { ok: true, frontGross, tradeStockNumber: tradeStock, loanNumber: loanNo };
     });
   });
 
@@ -609,7 +692,25 @@ export function registerDealRoutes(app: FastifyInstance) {
         if (used.rows[0]!.n > 0) return reply.code(409).send({ error: 'trade_has_history', stockNumber: trade.stock_number });
       }
 
+      // a BHPH loan can be undone only before anything happened on it (a payment, a late fee)
+      const loan = await k.selectFrom('bhph.loan_account').select(['id', 'account_number', 'principal_balance'])
+        .where('deal_id', '=', deal.id).forUpdate().executeTakeFirst();
+      if (loan) {
+        const activity = await k.selectFrom('bhph.loan_ledger').select('id').where('loan_account_id', '=', loan.id)
+          .where('txn_type', '!=', 'origination').executeTakeFirst();
+        if (activity) return reply.code(409).send({ error: 'loan_has_activity', accountNumber: loan.account_number });
+      }
+
       const date = await today(k, staff.dealershipId);
+      if (loan) {
+        await k.insertInto('bhph.loan_ledger').values({
+          loan_account_id: loan.id, txn_type: 'adjustment', effective_date: date, principal_delta: toCents(money(loan.principal_balance).neg()),
+          principal_balance_after: '0', interest_due_after: '0', fees_due_after: '0', memo: `Deal ${deal.deal_number} unwound`, created_by: staff.appUserId,
+        }).execute();
+        await k.updateTable('bhph.loan_account').set({ status: 'closed', closed_at: date, next_due_date: null, days_past_due: 0 })
+          .where('id', '=', loan.id).execute();
+        await outbox(k, staff.dealershipId, 'loan.closed', 'loan_account', loan.id, { accountNumber: loan.account_number, reason: 'deal_unwound' });
+      }
       const lines = await reverseDealEntries(k, staff, deal.id, date, `deal ${deal.deal_number} unwound`);
       // a floored car's payoff is owed again
       const floorplan = lines.filter((l) => l.posting_code === 'FLOORPLAN_PAYABLE').reduce((a, l) => a.plus(money(l.debit)), money('0'));

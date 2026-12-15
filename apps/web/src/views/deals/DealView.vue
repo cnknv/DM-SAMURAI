@@ -3,13 +3,15 @@
      code the server uses (@dmsamurai/shared/deal). Finalizing marks the car sold and posts the sale. -->
 <script setup lang="ts">
 import { dealTotals, monthlyPayment } from '@dmsamurai/shared/deal';
+import { planLoan, type Frequency } from '@dmsamurai/shared/loan';
 import { money } from '@dmsamurai/shared/money';
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, reactive, ref, useTemplateRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { api, ApiError, type Issue } from '../../api';
 import DsAlert from '../../components/ds/DsAlert.vue';
 import DsBadge from '../../components/ds/DsBadge.vue';
 import DsButton from '../../components/ds/DsButton.vue';
+import PdfPreview from '../../components/PdfPreview.vue';
 import DsCard from '../../components/ds/DsCard.vue';
 import DsCheckbox from '../../components/ds/DsCheckbox.vue';
 import DsDate from '../../components/ds/DsDate.vue';
@@ -42,13 +44,27 @@ interface Detail {
   buyer: { id: string; display_name: string; customer_number: string; phone: string | null; email: string | null; city: string | null };
   salesperson: string | null; paymentMethod: string | null; showCost: boolean; canFinalize: boolean; canSign: boolean; missing: string[];
   feeCodes: Record<string, { label: string; government: boolean }>;
+  documents: { id: string; title: string }[];
+  bhph: { apr: string; number_of_payments: number; payment_frequency: string; first_due_date: string;
+    late_fee_amount: string | null; late_fee_grace_days: number | null } | null;
+  loan: { id: string; account_number: string; status: string } | null;
+  stateRule: { state: string; max_apr: string | null; late_fee_max_amount: string | null; late_fee_max_pct: string | null; late_fee_grace_days: number | null } | null;
+  loanPlan: { payment: string } | null;
 }
+
+const FREQUENCIES: Record<Frequency, string> = { weekly: 'Weekly', biweekly: 'Every two weeks', semimonthly: 'Twice a month', monthly: 'Monthly' };
 
 const DESK = ['owner', 'manager', 'office', 'sales', 'f_and_i'];
 const route = useRoute();
 const router = useRouter();
 const detail = ref<Detail | null>(null);
 const loadError = ref('');
+const docUrl = (doc: string) =>
+  `/api/deals/${String(route.params.id)}/paperwork.pdf?doc=${doc}&dealership=${encodeURIComponent(dealershipId.value ?? '')}`;
+
+// paperwork opens in a dialog
+const pdf = useTemplateRef<InstanceType<typeof PdfPreview>>('pdf');
+const openDoc = (doc: string, title: string) => pdf.value?.open(docUrl(doc), title);
 const canEdit = computed(() => detail.value?.deal.status === 'quote' && myRoles.value.some((r) => DESK.includes(r)));
 
 const f = reactive({
@@ -56,6 +72,7 @@ const f = reactive({
   contractDate: '', odometerOut: '',
   fees: [] as { code: string; amount: string; taxable: boolean }[],
   lenderId: '', apr: '', termMonths: '', payment: '', firstPaymentDate: '', lenderDiscount: '', approvalNumber: '',
+  loan: { apr: '', payments: '', frequency: 'weekly' as Frequency, firstDueDate: '', lateFee: '', graceDays: '' },
   hasTrade: false, tradeTaxCredit: true,
   trade: { vin: '', modelYear: '', make: '', model: '', trim: '', exteriorColor: '', odometer: '', allowance: '', acv: '',
     payoff: '', payoffLender: '', payoffGoodThrough: '' },
@@ -83,6 +100,11 @@ async function load() {
       lenderId: fin?.lender_id ?? '', apr: fin?.apr ?? '', termMonths: fin ? String(fin.term_months) : '',
       payment: fin && fin.payment !== '0.00' ? fin.payment : '', firstPaymentDate: fin?.first_payment_date ?? '',
       lenderDiscount: fin?.lender_discount ?? '', approvalNumber: fin?.approval_number ?? '',
+      loan: {
+        apr: d.bhph?.apr ?? '', payments: d.bhph ? String(d.bhph.number_of_payments) : '', frequency: (d.bhph?.payment_frequency ?? 'weekly') as Frequency,
+        firstDueDate: d.bhph?.first_due_date ?? '', lateFee: d.bhph?.late_fee_amount ?? '',
+        graceDays: d.bhph?.late_fee_grace_days == null ? '' : String(d.bhph.late_fee_grace_days),
+      },
       hasTrade: !!d.trade, tradeTaxCredit: d.deal.trade_tax_credit,
       trade: {
         vin: d.trade?.vin ?? '', modelYear: d.trade ? String(d.trade.model_year) : '', make: d.trade?.make ?? '', model: d.trade?.model ?? '',
@@ -137,10 +159,23 @@ const underMin = computed(() => {
   const min = detail.value?.unit.min_price;
   return !!min && money(totals.value.vehiclePrice).lt(money(min));
 });
-const financed = computed(() => f.dealType === 'outside_finance');
+const outside = computed(() => f.dealType === 'outside_finance');
+const isBhph = computed(() => f.dealType === 'bhph');
+const financed = computed(() => outside.value || isBhph.value);
+// the loan as the contract will show it, live while the desk types (same math as the server: @dmsamurai/shared/loan)
+const plan = computed(() => {
+  const l = f.loan;
+  const n = Number(l.payments);
+  if (!isBhph.value || !f.contractDate || !l.firstDueDate || !Number.isInteger(n) || n < 1 || n > 520 || !money(totals.value.balanceDue).gt(0)) return null;
+  try {
+    return planLoan({ principal: totals.value.balanceDue, aprPercent: amt(l.apr), payments: n, frequency: l.frequency, contractDate: f.contractDate, firstDueDate: l.firstDueDate });
+  } catch {
+    return null;
+  }
+});
 const estimate = computed(() => {
   const n = Number(f.termMonths);
-  if (!financed.value || !Number.isInteger(n) || n < 1 || n > 120 || !money(totals.value.balanceDue).gt(0)) return '';
+  if (!outside.value || !Number.isInteger(n) || n < 1 || n > 120 || !money(totals.value.balanceDue).gt(0)) return '';
   return monthlyPayment(totals.value.balanceDue, amt(f.apr), n);
 });
 
@@ -176,7 +211,11 @@ function body() {
     fees: f.fees.filter((x) => x.amount !== '').map((x) => ({ code: x.code, amount: x.amount, taxable: x.taxable })),
     downPayment: f.downPayment || '0', paymentMethod: f.paymentMethod || null, contractDate: f.contractDate || null,
     odometerOut: f.odometerOut ? Number(f.odometerOut.replace(/[,\s]/g, '')) : null,
-    financing: financed.value ? {
+    bhph: isBhph.value && f.loan.apr && f.loan.payments && f.loan.firstDueDate ? {
+      apr: f.loan.apr, payments: Number(f.loan.payments), frequency: f.loan.frequency, firstDueDate: f.loan.firstDueDate,
+      lateFeeAmount: f.loan.lateFee || null, lateFeeGraceDays: f.loan.graceDays ? Number(f.loan.graceDays) : null,
+    } : null,
+    financing: outside.value ? {
       lenderId: f.lenderId || null, apr: f.apr || null, termMonths: f.termMonths ? Number(f.termMonths) : null,
       payment: f.payment || null, firstPaymentDate: f.firstPaymentDate || null, lenderDiscount: f.lenderDiscount || null,
       approvalNumber: f.approvalNumber || null,
@@ -196,7 +235,10 @@ const ERRORS: Record<string, string> = {
   trade_has_history: "The trade-in has been worked on since (costs, photos, a deal…), so it can't be taken out of stock. Undo that first.",
   trade_in_stock: 'The trade-in is already in stock under that VIN. Check the VIN.',
   not_allowed: "Your role can't do that.",
+  loan_has_activity: 'The loan already has payments or fees on it, so the deal can no longer be unwound.',
 };
+// what a cash buyer pays: the total less the net trade (balance due is what's left after what's entered as paid)
+const owed = computed(() => money(totals.value.balanceDue).plus(money(totals.value.downPayment)).toFixed(2));
 async function save() {
   errors.value = {};
   message.value = '';
@@ -209,7 +251,7 @@ async function save() {
   } catch (err) {
     if (err instanceof ApiError && err.code === 'invalid_input') {
       // "trade.vin" → "tradeVin" so it can't clash with the deal's own fields
-      errors.value = Object.fromEntries(err.issues.map((i: Issue) => [i.path.replace(/^financing\./, '')
+      errors.value = Object.fromEntries(err.issues.map((i: Issue) => [i.path.replace(/^financing\./, '').replace(/^bhph\./, 'loan.')
         .replace(/^trade\.(\w)/, (_m, c: string) => `trade${c.toUpperCase()}`), i.message]));
       message.value = 'Check the highlighted fields.';
     } else {
@@ -290,7 +332,7 @@ const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0'
           <fieldset :disabled="!canEdit" class="vstack gap-4">
             <DsCard title="Price">
               <div class="grid gap-4 md:grid-cols-4">
-                <DsSelect v-model="f.dealType" label="Deal type" :options="{ cash: 'Cash', outside_finance: 'Outside finance' }" />
+                <DsSelect v-model="f.dealType" label="Deal type" :options="{ cash: 'Cash', outside_finance: 'Outside finance', bhph: 'Buy here pay here' }" />
                 <DsMoney v-model="f.sellingPrice" label="Selling price" :hint="detail.unit.list_price ? `List ${formatMoney(detail.unit.list_price, true)}` : undefined" :error="errors.sellingPrice" required />
                 <DsMoney v-model="f.discount" label="Discount" :error="errors.discount" />
                 <DsInput v-model="f.taxRatePercent" label="Sales tax %" inputmode="decimal" :maxlength="7" :error="errors.taxRatePercent" />
@@ -355,13 +397,13 @@ const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0'
             <DsCard title="Payment">
               <div class="vstack gap-4">
                 <div class="grid gap-4 md:grid-cols-3">
-                  <DsMoney v-model="f.downPayment" :label="financed ? 'Down payment' : 'Amount paid'" :hint="financed ? undefined : `Total ${formatMoney(totals.totalPrice)}`" :error="errors.downPayment" />
+                  <DsMoney v-model="f.downPayment" :label="financed ? 'Down payment' : 'Amount paid'" :hint="financed ? undefined : `Owed ${formatMoney(owed)}`" :error="errors.downPayment" />
                   <DsSelect v-model="f.paymentMethod" label="Paid by" :options="PAYMENT_METHODS" placeholder="Choose" :error="errors.paymentMethod" />
                   <div v-if="!financed && canEdit && totals.balanceDue !== '0.00'" class="align-self-end">
-                    <DsButton variant="text" theme="secondary" size="sm" @click="f.downPayment = totals.totalPrice">Paid in full</DsButton>
+                    <DsButton variant="text" theme="secondary" size="sm" @click="f.downPayment = owed">Paid in full</DsButton>
                   </div>
                 </div>
-                <template v-if="financed">
+                <template v-if="outside">
                   <div class="grid gap-4 md:grid-cols-3">
                     <DsSelect v-model="f.lenderId" label="Lender" :options="lenders" placeholder="Choose" :error="errors.lenderId" />
                     <DsInput v-model="f.approvalNumber" label="Approval #" :maxlength="50" />
@@ -386,6 +428,33 @@ const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0'
                   <div class="grid gap-4 md:grid-cols-4">
                     <DsMoney v-model="f.lenderDiscount" label="Lender discount" hint="Fee the lender keeps from funding" :error="errors.lenderDiscount" />
                   </div>
+                </template>
+                <template v-if="isBhph">
+                  <p class="small fg-3 mb-0">You are the lender. Finalizing the deal opens the loan with these terms.</p>
+                  <div class="grid gap-4 md:grid-cols-4">
+                    <DsInput v-model="f.loan.apr" label="APR %" inputmode="decimal" :maxlength="7" :error="errors['loan.apr']"
+                      :hint="detail.stateRule?.max_apr ? `${detail.stateRule.state} maximum ${detail.stateRule.max_apr} %` : undefined" />
+                    <DsInput v-model="f.loan.payments" label="Number of payments" inputmode="numeric" :maxlength="3" :error="errors['loan.payments']" />
+                    <DsSelect v-model="f.loan.frequency" label="Paid" :options="FREQUENCIES" />
+                    <DsDate v-model="f.loan.firstDueDate" label="First payment due" :error="errors['loan.firstDueDate']" />
+                  </div>
+                  <div class="grid gap-4 md:grid-cols-4">
+                    <DsMoney v-model="f.loan.lateFee" label="Late fee" :error="errors['loan.lateFeeAmount']"
+                      :hint="detail.stateRule?.late_fee_max_amount ? `${detail.stateRule.state} maximum ${formatMoney(detail.stateRule.late_fee_max_amount)}` : undefined" />
+                    <DsInput v-model="f.loan.graceDays" label="Grace days" inputmode="numeric" :maxlength="2" :error="errors['loan.lateFeeGraceDays']"
+                      :hint="detail.stateRule?.late_fee_grace_days != null ? `${detail.stateRule.state} minimum ${detail.stateRule.late_fee_grace_days}` : 'Days after the due date before the fee'" />
+                  </div>
+                  <DsAlert v-if="!detail.stateRule" theme="warning" class="mb-0">
+                    No lending rules are on file for this rooftop's state, so the APR and late fee aren't checked against a limit. Check your state's rules.
+                  </DsAlert>
+                  <dl v-if="plan" class="loan-figures mb-0">
+                    <div><dt>Payment</dt><dd>{{ formatMoney(plan.payment) }} <span class="fg-3 small">{{ FREQUENCIES[f.loan.frequency].toLowerCase() }}</span></dd></div>
+                    <div v-if="plan.finalPayment !== plan.payment"><dt>Final payment</dt><dd>{{ formatMoney(plan.finalPayment) }} <span class="fg-3 small">{{ formatDate(plan.maturityDate) }}</span></dd></div>
+                    <div><dt>Finance charge</dt><dd>{{ formatMoney(plan.financeCharge) }}</dd></div>
+                    <div><dt>Total of payments</dt><dd>{{ formatMoney(plan.totalOfPayments) }}</dd></div>
+                    <div><dt>Last payment</dt><dd>{{ formatDate(plan.maturityDate) }}</dd></div>
+                  </dl>
+                  <p v-else class="small fg-3 mb-0">Fill in the terms and the contract date to see the payment.</p>
                 </template>
               </div>
             </DsCard>
@@ -469,6 +538,9 @@ const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0'
           <DsCard v-else-if="detail.deal.status === 'finalized'" title="Sold">
             <div class="vstack gap-3">
               <p class="mb-0">Finalized {{ formatDate(detail.deal.contract_date) }}. The sale is in the books.</p>
+              <p v-if="detail.loan" class="mb-0">
+                Loan <RouterLink :to="{ name: 'loan', params: { id: detail.loan.id } }">{{ detail.loan.account_number }}</RouterLink> is open for this deal.
+              </p>
               <template v-if="detail.deal.deal_type === 'outside_finance'">
                 <p v-if="detail.deal.funded_at" class="mb-0">Funded by the lender {{ formatDate(detail.deal.funded_at.slice(0, 10)) }}.</p>
                 <template v-else>
@@ -486,13 +558,37 @@ const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0'
           <DsCard v-else-if="detail.deal.status === 'unwound'" title="Unwound">
             <p class="mb-0">This deal was unwound: its entries are reversed and the car went back in stock.</p>
           </DsCard>
+          <DsCard v-if="detail.canSign && !['cancelled', 'unwound'].includes(detail.deal.status)" title="Paperwork">
+            <div class="vstack gap-2">
+              <p class="small fg-3 mb-0">{{ dirty ? 'Save first: the documents print what is saved.' : 'Opens the PDF to print or download.' }}</p>
+              <div class="d-flex flex-wrap gap-2">
+                <DsButton icon="print" @click="openDoc('packet', 'Deal packet')">Deal packet</DsButton>
+                <DsButton variant="outline" @click="openDoc('bill_of_sale', 'Bill of sale')">Bill of sale</DsButton>
+                <template v-if="detail.deal.deal_type === 'bhph' && detail.loanPlan">
+                  <DsButton variant="outline" @click="openDoc('installment_contract', 'Installment contract')">Installment contract</DsButton>
+                  <DsButton variant="outline" @click="openDoc('payment_schedule', 'Payment schedule')">Payment schedule</DsButton>
+                </template>
+                <DsButton variant="outline" @click="openDoc('buyers_guide', 'Buyers Guide')">Buyers Guide</DsButton>
+                <DsButton variant="outline" @click="openDoc('privacy_notice', 'Privacy notice')">Privacy notice</DsButton>
+                <DsButton v-for="d in detail.documents" :key="d.id" variant="outline" @click="openDoc(d.id, d.title)">{{ d.title }}</DsButton>
+              </div>
+            </div>
+          </DsCard>
         </div>
       </div>
+      <PdfPreview ref="pdf" />
     </template>
   </AppShell>
 </template>
 
 <style scoped>
+.loan-figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.75rem;
+}
+.loan-figures dt { font-weight: normal; font-size: 0.8125rem; color: var(--bs-fg-3); }
+.loan-figures dd { margin: 0; font-weight: 600; }
 .deal-photo {
   width: 160px;
   height: 120px;

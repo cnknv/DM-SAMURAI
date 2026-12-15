@@ -71,6 +71,10 @@ const sellBlocked = computed(() => {
   if (!u.list_price) return 'Set a list price first.';
   return null;
 });
+// the window form: for any car still on the lot (a sold car's guide prints from its deal)
+const canPrintGuide = computed(() => !!unit.value && unit.value.status !== 'sold'
+  && myRoles.value.some((r) => ['owner', 'manager', 'office', 'sales', 'f_and_i'].includes(r)));
+const guideUrl = computed(() => `/api/inventory/${String(route.params.id)}/buyers-guide.pdf?dealership=${encodeURIComponent(dealershipId.value ?? '')}`);
 const editable = computed(() => !!detail.value?.showCost && !!unit.value && unit.value.status in SETTABLE);
 
 // ---- delete: owners, managers, office; never a car that's been on a deal (the API checks the rest) ----
@@ -214,6 +218,9 @@ async function addCost() {
             <RouterLink v-else-if="detail?.deal" class="small" :to="{ name: 'deal', params: { id: detail.deal.id } }">
               {{ detail.deal.status === 'finalized' ? 'Sold on' : 'On' }} deal {{ detail.deal.deal_number }} →
             </RouterLink>
+          </div>
+          <div v-if="canPrintGuide" class="mt-2">
+            <DsButton size="sm" variant="outline" icon="print" :href="guideUrl">Print Buyers Guide</DsButton>
           </div>
         </div>
       </div>

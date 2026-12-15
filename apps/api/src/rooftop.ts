@@ -12,7 +12,7 @@ import { kysely } from './kysely.js';
 import { HttpError, inDealership, type Staff } from './tenant.js';
 import { amount, badInput, calendarDate } from './validate.js';
 
-function requireOwner(staff: Staff) {
+export function requireOwner(staff: Staff) {
   if (!staff.roles.includes('owner')) throw new HttpError(403, 'owners_only');
 }
 

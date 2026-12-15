@@ -162,7 +162,7 @@ async function start() {
 
       <DsCard title="Payment">
         <div class="grid gap-4 md:grid-cols-3">
-          <DsSelect v-model="dealType" label="How are they paying?" :options="{ cash: 'Cash (paid in full)', outside_finance: 'Financed by a bank or lender' }" />
+          <DsSelect v-model="dealType" label="How are they paying?" :options="{ cash: 'Cash (paid in full)', outside_finance: 'Financed by a bank or lender', bhph: 'Buy here pay here (we finance it)' }" />
         </div>
       </DsCard>
 

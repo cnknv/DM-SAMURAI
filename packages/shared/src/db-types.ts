@@ -167,6 +167,7 @@ export interface BhphPaymentSchedule {
   due_date: string;
   installment_no: number;
   interest_part: Numeric | null;
+  late_fee_charged: Numeric | null;
   loan_account_id: string;
   paid_at: string | null;
   principal_part: Numeric | null;
@@ -670,6 +671,7 @@ export interface PlatformDealership {
   id: Generated<string>;
   is_active: Generated<boolean>;
   legal_name: string | null;
+  logo_updated_at: Timestamp | null;
   name: string;
   organization_id: string;
   phone: string | null;
@@ -933,6 +935,16 @@ export interface SalesDealDocument {
   signed_at: Timestamp | null;
 }
 
+export interface SalesDealBhphTerms {
+  apr: Numeric;
+  deal_id: string;
+  first_due_date: string;
+  late_fee_amount: Numeric | null;
+  late_fee_grace_days: number | null;
+  number_of_payments: number;
+  payment_frequency: string;
+}
+
 export interface SalesDealFee {
   amount: Numeric;
   deal_id: string;
@@ -1004,6 +1016,26 @@ export interface SalesDeferredDownPayment {
   id: Generated<string>;
   paid_payment_id: string | null;
   status: Generated<string>;
+}
+
+export interface SalesCustomDocument {
+  body_html: string;
+  created_at: Generated<Timestamp>;
+  dealership_id: string;
+  id: Generated<string>;
+  in_packet: Generated<boolean>;
+  signatures: Generated<boolean>;
+  title: string;
+  updated_at: Generated<Timestamp>;
+  updated_by: string | null;
+}
+
+export interface SalesDocumentText {
+  body_html: string;
+  dealership_id: string;
+  kind: string;
+  updated_at: Generated<Timestamp>;
+  updated_by: string | null;
 }
 
 export interface SalesFiProduct {
@@ -1666,12 +1698,15 @@ export interface DB {
   "sales.deal": SalesDeal;
   "sales.deal_commission": SalesDealCommission;
   "sales.deal_document": SalesDealDocument;
+  "sales.deal_bhph_terms": SalesDealBhphTerms;
   "sales.deal_fee": SalesDealFee;
   "sales.deal_outside_financing": SalesDealOutsideFinancing;
   "sales.deal_payment": SalesDealPayment;
   "sales.deal_product": SalesDealProduct;
   "sales.deal_trade_in": SalesDealTradeIn;
   "sales.deferred_down_payment": SalesDeferredDownPayment;
+  "sales.custom_document": SalesCustomDocument;
+  "sales.document_text": SalesDocumentText;
   "sales.fi_product": SalesFiProduct;
   "sales.inventory_cost_entry": SalesInventoryCostEntry;
   "sales.inventory_photo": SalesInventoryPhoto;

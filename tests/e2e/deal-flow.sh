@@ -10,7 +10,7 @@ B=https://localhost; J='content-type: application/json'
 ORG=00000000-0000-0000-0000-0000000e2e51; D=00000000-0000-0000-0000-0000000e2e5d
 OWN=00000000-0000-0000-0000-0000000e2e5a; SAL=00000000-0000-0000-0000-0000000e2e5b
 tok() { openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'; }
-PW1=$(tok); PW2=$(tok); T1=$(tok); T2=$(tok); CJ=$(mktemp); CJ2=$(mktemp)
+PW1=$(tok); PW2=$(tok); T1=$(tok); T2=$(tok); CJ=$(mktemp); CJ2=$(mktemp); PNG=$(mktemp); PDF=$(mktemp)
 cleanup() {
   $PSQL >/dev/null <<SQL
 DELETE FROM auth."user" WHERE email LIKE '%@e2e-flow.example';
@@ -19,6 +19,8 @@ DELETE FROM platform.accounting_line WHERE entry_id IN (SELECT id FROM platform.
 DELETE FROM platform.accounting_entry WHERE dealership_id = '$D' AND reverses_entry_id IS NOT NULL;
 DELETE FROM platform.accounting_entry WHERE dealership_id = '$D';
 DELETE FROM platform.outbox_event WHERE dealership_id = '$D';
+DELETE FROM sales.document_text WHERE dealership_id = '$D';
+DELETE FROM sales.custom_document WHERE dealership_id = '$D';
 DELETE FROM sales.lead_interest WHERE dealership_id = '$D';
 DELETE FROM sales.lead WHERE dealership_id = '$D';
 DELETE FROM sales.deal WHERE dealership_id = '$D';
@@ -37,7 +39,7 @@ DELETE FROM platform.app_user WHERE organization_id = '$ORG';
 DELETE FROM platform.dealership WHERE organization_id = '$ORG';
 DELETE FROM platform.organization WHERE id = '$ORG';
 SQL
-  rm -f "$CJ" "$CJ2"
+  rm -f "$CJ" "$CJ2" "$PNG" "$PDF"
 }
 trap cleanup EXIT
 c() { R=$(curl -sk -w ' [%{http_code}]' "$@"); }
@@ -148,4 +150,40 @@ post $CJ '{}' /api/inventory/$U4/delete; check "delete a car with interested lea
 get $CJ2 /api/deals/pipeline
 check "home pies: deals by status" "$(grep -o '"dealStatus":\[[^]]*\]' <<<"$R" | grep -o '"key":"[a-z]*","n":[0-9]*' | sort | tr -d '"' | paste -sd' ' -)" "key:finalized,n:1 key:quote,n:1 key:unwound,n:2"
 check "home pies: lead sources" "$(grep -o '"leadSource":\[[^]]*\]' <<<"$R" | grep -o '"key":"[a-z_]*","n":[0-9]*' | sort | tr -d '"' | paste -sd' ' -)" "key:phone,n:2 key:walk_in,n:2 key:website,n:1"
+
+# --- paperwork: logo, wording, PDFs ---
+base64 -d > "$PNG" <<<'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGM4YGCAFTEMLQkARmxIAeJ265UAAAAASUVORK5CYII='
+c -b $CJ2 -H "$H" -F "logo=@$PNG;type=image/png" $B/api/admin/rooftop/logo; check "sales can't change the logo" "$(code)" "[403]"
+c -b $CJ -H "$H" -F "logo=@$PNG;type=image/png" $B/api/admin/rooftop/logo; check "logo uploaded" "$(code)" "[200]"
+c -b $CJ -H "$H" -F "logo=@$CJ;type=image/png" $B/api/admin/rooftop/logo; check "not an image refused" "$(code)" "[415]"
+c -o /dev/null -b $CJ -H "$H" $B/api/admin/rooftop/logo; check "logo served" "$(code)" "[200]"
+post $CJ '{"html":"<p onclick=\"x()\">Sold <strong>as shown</strong><script>alert(1)</script></p><img src=x>"}' /api/admin/rooftop/paperwork/sale_terms
+check "wording cleaned" "$(field html)" "<p>Sold <strong>as shown</strong></p>"
+post $CJ '{"html":"<ul><li>3 days</li></ul>"}' /api/admin/rooftop/paperwork/return_policy
+post $CJ '{"html":"<p> </p>"}' /api/admin/rooftop/paperwork/return_policy
+check "empty wording removed" "$(q "SELECT string_agg(kind, ',') FROM sales.document_text WHERE dealership_id = '$D'")" "sale_terms"
+post $CJ2 '{"html":"<p>x</p>"}' /api/admin/rooftop/paperwork/privacy_notice; check "sales can't change wording" "$(code)" "[403]"
+for doc in packet bill_of_sale buyers_guide privacy_notice; do
+  curl -sk -b $CJ2 -o "$PDF" -w '%{http_code} %{content_type}' "$B/api/deals/$DL3/paperwork.pdf?doc=$doc&dealership=$D" > "$PNG.out"
+  check "$doc PDF" "$(cat "$PNG.out") $(head -c 5 "$PDF")" "200 application/pdf %PDF-"
+done
+rm -f "$PNG.out"
+# the rooftop's own documents
+post $CJ2 '{"title":"We owe","html":"<p>x</p>","inPacket":true,"signatures":true}' /api/admin/rooftop/documents; check "sales can't add a document" "$(code)" "[403]"
+post $CJ '{"title":"We owe","html":"<p>{{buyer.ssn}}</p>","inPacket":true,"signatures":true}' /api/admin/rooftop/documents
+check "unknown field refused" "$(field error) $(field field) $(code)" "unknown_field buyer.ssn [400]"
+post $CJ '{"title":"We owe","html":"<p>We owe {{buyer.name}} a detail on <b>{{vehicle.vin}}</b>.</p>","inPacket":true,"signatures":true}' /api/admin/rooftop/documents
+DOC=$(id); check "document added" "$(code)" "[200]"
+post $CJ "{\"id\":\"$DOC\",\"title\":\"We Owe\",\"html\":\"<p>We owe {{buyer.name}}.</p>\",\"inPacket\":true,\"signatures\":false}" /api/admin/rooftop/documents
+check "document updated" "$(q "SELECT title || ' ' || signatures FROM sales.custom_document WHERE id = '$DOC'")" "We Owe false"
+get $CJ2 /api/deals/$DL3; check "deal lists the document" "$(grep -o "\"documents\":\[{\"id\":\"$DOC\",\"title\":\"We Owe\"}\]" <<<"$R" | wc -l | tr -d ' ')" "1"
+curl -sk -b $CJ2 -o "$PDF" -w '%{http_code}' "$B/api/deals/$DL3/paperwork.pdf?doc=$DOC&dealership=$D" > "$PNG.out"
+check "document PDF" "$(cat "$PNG.out") $(head -c 5 "$PDF")" "200 %PDF-"
+post $CJ '{}' /api/admin/rooftop/documents/$DOC/delete; check "document deleted" "$(code)" "[200]"
+curl -sk -b $CJ2 -o /dev/null -w '%{http_code}' "$B/api/deals/$DL3/paperwork.pdf?doc=$DOC&dealership=$D" > "$PNG.out"
+check "deleted document 404" "$(cat "$PNG.out")" "404"
+rm -f "$PNG.out"
+curl -sk -b $CJ2 -o "$PDF" -w '%{http_code}' "$B/api/inventory/$U2/buyers-guide.pdf?dealership=$D" > /dev/null
+check "Buyers Guide from inventory, marked printed" "$(head -c 5 "$PDF") $(q "SELECT buyers_guide_printed_at IS NOT NULL FROM sales.inventory_unit WHERE id = '$U2'")" "%PDF- t"
+post $CJ '{}' /api/admin/rooftop/logo/delete; get $CJ /api/admin/rooftop/logo; check "logo removed" "$(code)" "[404]"
 echo; [ $fails = 0 ] && echo "all checks passed" || { echo "$fails failed"; exit 1; }

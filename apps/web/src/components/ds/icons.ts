@@ -24,6 +24,9 @@ import plug from 'bootstrap-icons/icons/plug.svg?raw';
 import email from 'bootstrap-icons/icons/envelope.svg?raw';
 import sms from 'bootstrap-icons/icons/chat-dots.svg?raw';
 import leads from 'bootstrap-icons/icons/person-plus.svg?raw';
+import paperwork from 'bootstrap-icons/icons/file-earmark-text.svg?raw';
+import print from 'bootstrap-icons/icons/printer.svg?raw';
+import loans from 'bootstrap-icons/icons/cash-stack.svg?raw';
 
 export const ICONS = {
   home: home,
@@ -49,5 +52,8 @@ export const ICONS = {
   email: email,
   sms: sms,
   leads: leads,
+  paperwork: paperwork,
+  print: print,
+  loans: loans,
 } as const;
 export type IconName = keyof typeof ICONS;

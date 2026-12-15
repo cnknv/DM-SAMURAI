@@ -10,6 +10,7 @@
     "./phone": "./dist/phone.js",
     "./dates": "./dist/dates.js",
     "./deal": "./dist/deal.js",
+    "./loan": "./dist/loan.js",
     "./us": "./dist/us.js",
     "./vin": "./dist/vin.js",
     "./db-types": "./dist/db-types.js",

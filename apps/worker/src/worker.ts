@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The worker. For now it has one job: send the messages comm.send() queued, through Twilio, SendGrid or SMTP.
+// The worker: sends the messages comm.send() queued (Twilio, SendGrid or SMTP), and runs the BHPH loan run
+// (late fees, days past due: bhph.assess_loans) every hour; the run is safe to repeat, so a restart never double-charges.
 // It connects as the app role and works one dealership at a time (SET LOCAL app.dealership_id), so
 // row-level security applies to it like to any request. Provider calls happen outside transactions.
 import { createLocalCipher } from '@dmsamurai/shared/crypto';
@@ -148,6 +149,20 @@ async function sendDue() {
   }
 }
 
+const LOAN_RUN_MS = 60 * 60 * 1000;
+
+async function assessLoans() {
+  const { rows } = await pool.query<{ id: string }>('SELECT bhph.dealerships_with_active_loans() AS id');
+  for (const { id } of rows) {
+    try {
+      const fees = await inDealership(id, async (db) => (await db.query<{ n: number }>('SELECT bhph.assess_loans() AS n')).rows[0]!.n);
+      if (fees) console.log(`loans: dealership ${id}: ${fees} late fee(s) charged`);
+    } catch (err) {
+      console.error(`loans: dealership ${id}: ${(err as Error).message}`);
+    }
+  }
+}
+
 // shortcut: polls the message table every 5 s instead of pg-boss jobs; move to pg-boss (or LISTEN/NOTIFY)
 // when the worker has jobs that need scheduling, retries and dashboards of their own.
 let stopping = false;
@@ -155,12 +170,19 @@ let running: Promise<void> = Promise.resolve();
 const timer = setInterval(() => {
   running = running.then(() => (stopping ? undefined : sendDue())).catch((err) => console.error('messages:', (err as Error).message));
 }, POLL_MS);
-console.log('dmsamurai worker: ready, sending queued messages');
+// the loan run shares the queue with sending, so the two never overlap
+const queueLoanRun = () => {
+  running = running.then(() => (stopping ? undefined : assessLoans())).catch((err) => console.error('loans:', (err as Error).message));
+};
+queueLoanRun();
+const loanTimer = setInterval(queueLoanRun, LOAN_RUN_MS);
+console.log('dmsamurai worker: ready, sending queued messages and running loans hourly');
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, async () => {
     stopping = true;
     clearInterval(timer);
+    clearInterval(loanTimer);
     await running;
     await pool.end();
   });

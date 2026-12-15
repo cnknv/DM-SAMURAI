@@ -78,6 +78,33 @@ async function emailLink(db: pg.PoolClient, staff: Staff, userId: string, purpos
   return out.status !== 'blocked';
 }
 
+/** Makes a reset link for the account with this email (if any) and queues it through comm.send() from one of its rooftops. */
+async function emailResetLink(email: string) {
+  if (!process.env.PUBLIC_URL) return;
+  const token = randomBytes(32).toString('base64url');
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const { rows: [u] } = await db.query<{ user_id: string; dealership_id: string; email: string; first_name: string }>(
+      'SELECT * FROM platform.password_reset_request($1, $2)', [email, sha256(token)]);
+    if (u) {
+      await db.query("SELECT set_config('app.dealership_id', $1, true)", [u.dealership_id]); // the rooftop that sends it
+      const url = `${process.env.PUBLIC_URL.replace(/\/$/, '')}/set-password#${token}`;
+      await send(kysely(db), u.dealership_id, {
+        channel: 'email', to: u.email, purpose: 'password_reset', template: 'password_reset',
+        vars: { user: { first_name: u.first_name, email: u.email }, links: { reset: url } },
+        related: { type: 'app_user', id: u.user_id }, sentBy: null,
+      });
+    }
+    await db.query('COMMIT');
+  } catch (err) {
+    await db.query('ROLLBACK');
+    throw err;
+  } finally {
+    db.release();
+  }
+}
+
 export function registerUserRoutes(app: FastifyInstance) {
   app.get('/api/admin/users', (req) =>
     inDealership(req, async (db, staff) => {
@@ -188,6 +215,16 @@ export function registerUserRoutes(app: FastifyInstance) {
       'SELECT * FROM platform.password_link_lookup($1)', [sha256(parsed.data.token)]);
     if (!link) throw new HttpError(410, 'link_invalid');
     return reply.send({ purpose: link.purpose, email: link.email, firstName: link.first_name });
+  });
+
+  // "Forgot password": always the same quick answer, whether or not the email has an account; the work happens
+  // after the reply, so neither the answer nor its timing tells anyone which emails exist.
+  // shortcut: limited per user (one link per 2 minutes, in SQL), not per IP; put a proxy limit in front if it's abused
+  app.post('/api/password-reset', async (req, reply) => {
+    const parsed = z.object({ email: z.email().trim().max(200) }).safeParse(req.body);
+    if (!parsed.success) return badInput(reply, parsed.error);
+    void emailResetLink(parsed.data.email).catch((err: unknown) => req.log.error({ err }, 'password reset email failed'));
+    return { ok: true };
   });
 
   app.post('/api/password-link/use', async (req, reply) => {

@@ -68,6 +68,7 @@ async function verify() {
       <DsInput v-model="password" label="Password" type="password" autocomplete="current-password" required />
       <DsAlert v-if="error">{{ error }}</DsAlert>
       <DsButton type="submit" class="w-100 mt-2" :loading="busy" :disabled="!email || !password">Sign in</DsButton>
+      <RouterLink class="small" :to="{ name: 'forgot-password', query: email ? { email } : {} }">Forgot password?</RouterLink>
     </form>
 
     <form v-else class="vstack gap-4" @submit.prevent="verify">

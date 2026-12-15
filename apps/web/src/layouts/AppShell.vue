@@ -10,18 +10,19 @@ import DsDropdownItem from '../components/ds/DsDropdownItem.vue';
 import DsIcon from '../components/ds/DsIcon.vue';
 import DsSelect from '../components/ds/DsSelect.vue';
 import { logoMark } from '../logos';
-import { dealershipId, isOwner, me } from '../session';
+import { dealershipId, isOwner, me, myRoles } from '../session';
 import { theme } from '../theme';
 
 const route = useRoute();
 const router = useRouter();
 const userName = computed(() => me.value?.user.name ?? '');
+const seesLoans = computed(() => myRoles.value.some((r) => ['owner', 'manager', 'office', 'f_and_i', 'collections'].includes(r)));
 const rooftops = computed(() => me.value?.dealerships ?? []);
 const rooftopOptions = computed(() => Object.fromEntries(rooftops.value.map((d) => [d.id, d.name])));
 
 // pages showing one record of the old rooftop go to the matching list; every other page stays put
 // (its screen reloads for the new rooftop)
-const LIST_FOR: Record<string, string> = { 'inventory-unit': 'inventory', deal: 'deals', 'deal-add': 'deals', customer: 'customers', lead: 'leads', 'lead-add': 'leads' };
+const LIST_FOR: Record<string, string> = { 'inventory-unit': 'inventory', deal: 'deals', loan: 'loans', 'deal-add': 'deals', customer: 'customers', lead: 'leads', 'lead-add': 'leads' };
 async function switchRooftop(id: string) {
   if (!id || id === dealershipId.value) return;
   dealershipId.value = id;
@@ -45,11 +46,13 @@ async function signOut() {
       <template v-if="dealershipId">
         <RouterLink class="nav-link" :to="{ name: 'inventory' }"><DsIcon name="car" />Inventory</RouterLink>
         <RouterLink class="nav-link" :to="{ name: 'deals' }"><DsIcon name="deals" />Deals</RouterLink>
+        <RouterLink v-if="seesLoans" class="nav-link" :to="{ name: 'loans' }"><DsIcon name="loans" />Loans</RouterLink>
         <RouterLink class="nav-link" :to="{ name: 'leads' }"><DsIcon name="leads" />Leads</RouterLink>
         <RouterLink class="nav-link" :to="{ name: 'customers' }"><DsIcon name="customers" />Customers</RouterLink>
         <template v-if="isOwner">
           <RouterLink class="nav-link" :to="{ name: 'rooftop' }" exact-active-class="active" active-class=""><DsIcon name="rooftop" />Rooftop</RouterLink>
           <!-- settings of the rooftop picked in the header -->
+          <RouterLink class="nav-link" :to="{ name: 'rooftop-paperwork' }"><DsIcon name="paperwork" />Paperwork</RouterLink>
           <RouterLink class="nav-link" :to="{ name: 'rooftop-integrations' }"><DsIcon name="plug" />Integrations</RouterLink>
         </template>
       </template>

@@ -8,7 +8,9 @@ import Fastify from 'fastify';
 import { registerAccountRoutes } from './account.js';
 import { registerCustomerRoutes } from './customers.js';
 import { registerDealRoutes } from './deals.js';
+import { registerLoanRoutes } from './loans.js';
 import { registerInventoryRoutes } from './inventory.js';
+import { registerPaperworkRoutes } from './paperwork.js';
 import { registerPhotoRoutes } from './photos.js';
 import { auth } from './auth.js';
 import { pool } from './db.js';
@@ -80,8 +82,10 @@ registerInventoryRoutes(app);
 registerVinRoutes(app);
 registerCustomerRoutes(app);
 registerDealRoutes(app);
+registerLoanRoutes(app);
 registerRooftopRoutes(app);
 registerIntegrationRoutes(app);
+registerPaperworkRoutes(app);
 await registerPhotoRoutes(app);
 
 // Who am I, and which rooftops can I pick? (before a rooftop is selected)
