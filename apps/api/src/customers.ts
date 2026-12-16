@@ -236,6 +236,20 @@ export function registerCustomerRoutes(app: FastifyInstance) {
     });
   });
 
+  // fix where a lead came from
+  app.post<{ Params: { id: string } }>('/api/customers/:id/lead/source', async (req, reply) => {
+    if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
+    const parsed = z.object({ source: z.enum(LEAD_SOURCES) }).safeParse(req.body);
+    if (!parsed.success) return badInput(reply, parsed.error);
+    return inDealership(req, async (db) => {
+      const k = kysely(db);
+      const lead = await latestLead(k, req.params.id);
+      if (!lead) throw new HttpError(404, 'no_lead');
+      await k.updateTable('sales.lead').set({ source: parsed.data.source }).where('id', '=', lead.id).execute();
+      return { ok: true };
+    });
+  });
+
   // this rooftop's active staff, for pickers (names only)
   app.get('/api/staff', (req) =>
     inDealership(req, (db, staff) => kysely(db).selectFrom('platform.app_user as u')

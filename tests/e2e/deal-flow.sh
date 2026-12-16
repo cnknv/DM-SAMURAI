@@ -142,6 +142,10 @@ post $CJ2 '{"userId":"00000000-0000-0000-0000-000000000001"}' /api/customers/$OL
 post $CJ2 "{\"customer\":{\"firstName\":\"Lou\",\"lastName\":\"Lost\"},\"lead\":{\"source\":\"phone\"}}" /api/leads; LOU=$(id)
 post $CJ2 '{"status":"lost","lostReason":"bought elsewhere"}' /api/customers/$LOU/lead
 check "lost reason kept" "$(q "SELECT status||' '||lost_reason FROM sales.lead WHERE customer_id = '$LOU'")" "lost bought elsewhere"
+post $CJ2 '{"source":"cargurus"}' /api/customers/$LOU/lead/source
+check "lead source changed" "$(q "SELECT source FROM sales.lead WHERE customer_id = '$LOU'")" "cargurus"
+post $CJ2 '{"source":"myspace"}' /api/customers/$LOU/lead/source; check "unknown lead source refused" "$(code)" "[400]"
+post $CJ2 '{"source":"phone"}' /api/customers/$LOU/lead/source # back, for the home pies below
 # a car with leads can still be deleted (interests go with it)
 post $CJ "{\"vin\":\"ZZF00000000000004\",$CAR,\"purchasePrice\":\"5000\",\"paidStatus\":\"paid\"}" /api/inventory; U4=$(id)
 post $CJ2 "{\"inventoryUnitId\":\"$U4\"}" /api/customers/$LOU/interests

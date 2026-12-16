@@ -56,7 +56,7 @@ services:
 
   app:
     build: .
-    image: dmsamurai:local
+    image: ${DS_IMAGE:-dmsamurai:local}   # a second stack on the same server (UAT) needs its own tag
     restart: unless-stopped
     depends_on:
       postgres:
@@ -79,7 +79,7 @@ services:
       start_period: 30s
 
   worker:
-    image: dmsamurai:local
+    image: ${DS_IMAGE:-dmsamurai:local}
     pull_policy: never   # built by the app service, never on Docker Hub
     restart: unless-stopped
     depends_on:

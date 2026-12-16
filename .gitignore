@@ -8,3 +8,7 @@ backups/
 
 # graphify knowledge graph (rebuild with /graphify)
 graphify-out/
+
+# per-server files (e.g. a UAT stack next to the live one, see deploy/uat/)
+docker-compose.override.yml
+deploy/Caddyfile.local

@@ -57,6 +57,15 @@ async function assign(userId: string) {
     leadError.value = "Couldn't change the salesperson.";
   }
 }
+async function setSource(source: string) {
+  leadError.value = '';
+  try {
+    await api(`/api/customers/${route.params.id}/lead/source`, { dealershipId: dealershipId.value, body: { source } });
+    await load();
+  } catch {
+    leadError.value = "Couldn't change where they came from.";
+  }
+}
 // <input type="datetime-local"> value (local time) → ISO with offset, or null
 const iso = (v: string) => (v ? new Date(v).toISOString() : null);
 const detail = ref<Detail | null>(null);
@@ -198,7 +207,9 @@ const title = computed(() => (isNew.value ? 'Add lead' : form.value.customerType
         <div class="vstack gap-4">
           <dl v-if="detail.lead" class="row g-3 mb-0">
             <div class="md:col-4"><dt class="fw-normal fg-3">Status</dt><dd class="mb-0"><DsBadge theme="info">{{ LEAD_STATUS[detail.lead.status] ?? detail.lead.status }}</DsBadge></dd></div>
-            <div class="md:col-4"><dt class="fw-normal fg-3">Came from</dt><dd class="mb-0">{{ LEAD_SOURCES[detail.lead.source] ?? detail.lead.source }}</dd></div>
+            <div class="md:col-4">
+              <DsSelect :model-value="detail.lead.source" label="Came from" :options="LEAD_SOURCES" @update:model-value="setSource" />
+            </div>
             <div class="md:col-4"><dt class="fw-normal fg-3">Showroom visit</dt><dd class="mb-0">{{ detail.lead.appointment_at ? formatMoment(detail.lead.appointment_at) : 'Not scheduled' }}</dd></div>
             <div v-if="detail.lead.status === 'lost' && detail.lead.lost_reason" class="col-12"><dt class="fw-normal fg-3">Why lost</dt><dd class="mb-0">{{ detail.lead.lost_reason }}</dd></div>
             <div class="md:col-6" @focusin="loadStaff">
