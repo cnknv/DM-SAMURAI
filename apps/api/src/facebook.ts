@@ -17,6 +17,7 @@ import { requireOwner } from './rooftop.js';
 import { files } from './storage.js';
 import { HttpError, inDealership, type Staff } from './tenant.js';
 import { badInput } from './validate.js';
+import { zip } from './zip.js';
 
 const UUID = z.guid();
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
@@ -219,6 +220,25 @@ export function registerFacebookRoutes(app: FastifyInstance) {
         fuel: c.fuel_type ? fuelType(c.fuel_type).charAt(0) + fuelType(c.fuel_type).slice(1).toLowerCase() : null,
         transmission: transmission(c.transmission) || null, cleanTitle: c.title_brand === 'clean', photos: c.photos.slice(0, MAX_IMAGES),
       };
+    });
+  });
+
+  // all of a car's photos (Facebook's 20 at most) as JPEGs in one .zip: browsers block a page starting many downloads
+  app.get<{ Params: { id: string } }>('/api/inventory/:id/photos.zip', (req, reply) => {
+    if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
+    return inDealership(req, async (db, staff) => {
+      requireHelperRole(staff);
+      const { rows } = await db.query<{ id: string; stock_number: string }>(
+        `SELECT p.id, iu.stock_number FROM sales.inventory_photo p JOIN sales.inventory_unit iu ON iu.id = p.inventory_unit_id
+          WHERE iu.id = $1 ORDER BY p.sort_order, p.created_at LIMIT ${MAX_IMAGES}`, [req.params.id]);
+      if (!rows.length) throw new HttpError(404, 'no_photos');
+      const stock = rows[0]!.stock_number.replace(/[^A-Za-z0-9_-]/g, '');
+      const entries = await Promise.all(rows.map(async (p, i) => {
+        const data = await files.get(photoKey(staff.dealershipId, req.params.id, p.id));
+        return data && { name: `${stock}-${String(i + 1).padStart(2, '0')}.jpg`, data: await toJpeg(data) };
+      }));
+      return reply.type('application/zip').header('content-disposition', `attachment; filename="${stock}-photos.zip"`)
+        .send(zip(entries.flatMap((e) => (e ? [e] : []))));
     });
   });
 

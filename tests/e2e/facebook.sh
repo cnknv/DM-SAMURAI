@@ -109,6 +109,11 @@ check "13 technician can't use the helper"    "$(code -b $CJ2 -H "$H" $B/api/inv
 check "14 photo download is a JPEG"           "$(curl -sk -b $CJ "$B/api/photos/$P1/jpg?dealership=$D" | head -c 2 | xxd -p)" ffd8
 has   "14b as an attachment"                  "$(curl -sk -D - -o /dev/null -b $CJ "$B/api/photos/$P1/jpg?dealership=$D")" 'attachment; filename='
 
+curl -sk -o /dev/null -b $CJ -H "$H" -F "photo=@$W/car.jpg;type=image/jpeg" $B/api/inventory/$A/photos
+curl -sk -b $CJ -o $W/photos.zip "$B/api/inventory/$A/photos.zip?dealership=$D"
+check "14c all photos in one valid zip"       "$(unzip -tq $W/photos.zip >/dev/null 2>&1 && unzip -Z1 $W/photos.zip | sed 's/.*-//' | tr '\n' ' ')" "01.jpg 02.jpg "
+check "14d zip for a car with no photos"      "$(code -b $CJ "$B/api/inventory/$BB/photos.zip?dealership=$D")" 404
+check "14e technician can't download it"      "$(code -b $CJ2 "$B/api/inventory/$A/photos.zip?dealership=$D")" 403
 $PSQL -c "UPDATE sales.inventory_unit SET status = 'hold' WHERE id = '$A'" >/dev/null
 check "15 car on hold leaves the feed"        "$(curl -sk "$ROOT/vehicles.csv" | grep -c '^ZZF')" 0
 check "15b and its photo link stops"          "$(code "$ROOT/photos/$P1")" 404

@@ -133,15 +133,12 @@ const fieldValues = computed<[string, string | boolean][]>(() => {
   ];
 });
 
-// one download per photo; the browser may ask once to allow several downloads
-async function downloadAll() {
-  for (const id of listing.value?.photos ?? []) {
-    const a = document.createElement('a');
-    a.href = jpg(id);
-    a.download = '';
-    a.click();
-    await new Promise((r) => setTimeout(r, 400));
-  }
+// one .zip with every photo: browsers block a page that starts several downloads in a row
+function downloadAll() {
+  const a = document.createElement('a');
+  a.href = `/api/inventory/${props.unitId}/photos.zip?${q()}`;
+  a.download = '';
+  a.click();
 }
 </script>
 
@@ -163,17 +160,8 @@ async function downloadAll() {
         in chrome://extensions and click Load unpacked. Then open it here and click Connect this site.
       </DsAlert>
 
-      <ol class="mb-0 vstack gap-1">
-        <li>Download the photos.</li>
-        <li>Open Marketplace, signed in to your own Facebook account, and start a vehicle listing.</li>
-        <li>Copy each field below into Facebook's form, add the photos, and publish.</li>
-      </ol>
-
       <div class="vstack gap-2">
-        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
-          <strong>Photos ({{ listing.photos.length }})</strong>
-          <DsButton v-if="listing.photos.length" size="sm" icon="download" @click="downloadAll">Download all</DsButton>
-        </div>
+        <strong>Photos ({{ listing.photos.length }})</strong>
         <p v-if="!listing.photos.length" class="fg-3 mb-0">No photos yet: add some on the car's page first. Marketplace needs at least one.</p>
         <div v-else class="mp-photos">
           <a v-for="(p, i) in listing.photos" :key="p" :href="jpg(p)" download :title="`Download photo ${i + 1}`">
@@ -191,14 +179,14 @@ async function downloadAll() {
 
       <div class="vstack gap-2">
         <DsInput v-model="description" label="Description" :rows="8" :maxlength="5000" hint="You can change it here before copying." />
-        <div><DsButton size="sm" icon="copy" @click="copy('description', description)">{{ copied === 'description' ? 'Copied' : 'Copy description' }}</DsButton></div>
+        <div class="d-flex flex-wrap gap-2">
+          <DsButton size="sm" icon="copy" @click="copy('description', description)">{{ copied === 'description' ? 'Copied' : 'Copy description' }}</DsButton>
+          <DsButton v-if="listing.photos.length" size="sm" icon="download" @click="downloadAll">Download all photos</DsButton>
+          <DsButton size="sm" variant="outline" icon="facebook" :href="MARKETPLACE">Open Marketplace</DsButton>
+        </div>
       </div>
     </div>
     <p v-else class="fg-3 mb-0">Loading…</p>
-    <template #footer>
-      <DsButton :href="MARKETPLACE" icon="facebook">Open Marketplace</DsButton>
-      <DsButton variant="text" theme="secondary" @click="open = false">Close</DsButton>
-    </template>
   </DsModal>
 </template>
 
