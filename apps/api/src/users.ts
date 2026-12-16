@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// User management (owners only) and the public "set your password" links it hands out.
+// User management (owners and dealer admins) and the public "set your password" links it hands out.
 // Roles are per rooftop: an owner manages roles at the rooftop selected in the web app (RLS
 // limits platform.user_role to it); names and active status are shared by the whole group.
 // No email is sent yet: the admin copies the link and gives it to the person.
@@ -11,6 +11,7 @@ import { auth, MIN_PASSWORD_LENGTH } from './auth.js';
 import { send } from './comm.js';
 import { pool } from './db.js';
 import { kysely } from './kysely.js';
+import { requireAdmin } from './rooftop.js';
 import { HttpError, inDealership, type Staff } from './tenant.js';
 import { badInput } from './validate.js';
 
@@ -26,8 +27,13 @@ const UpdateInput = z.object({ firstName: Name, lastName: Name, roles: Roles, is
 const LinkInput = z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) });
 const UseLinkInput = LinkInput.extend({ password: z.string().min(MIN_PASSWORD_LENGTH).max(200) });
 
-function requireOwner(staff: Staff) {
-  if (!staff.roles.includes('owner')) throw new HttpError(403, 'owners_only');
+/** Only owners make owners, and an admin can't edit an owner or reset their password (that would take the account over). */
+async function guardOwners(db: pg.PoolClient, staff: Staff, roles: string[], userId?: string) {
+  if (staff.roles.includes('owner')) return;
+  if (roles.includes('owner')) throw new HttpError(403, 'owners_only');
+  if (!userId) return;
+  const { rows: [r] } = await db.query<{ owner: boolean }>('SELECT platform.is_group_owner($1) AS owner', [userId]);
+  if (r?.owner) throw new HttpError(403, 'owners_only');
 }
 
 async function audit(db: pg.PoolClient, staff: Staff, userId: string, action: 'insert' | 'update', changes: object) {
@@ -108,13 +114,13 @@ async function emailResetLink(email: string) {
 export function registerUserRoutes(app: FastifyInstance) {
   app.get('/api/admin/users', (req) =>
     inDealership(req, async (db, staff) => {
-      requireOwner(staff);
+      requireAdmin(staff);
       const roles = await db.query('SELECT code, name, requires_two_factor AS "requiresTwoFactor" FROM platform.role ORDER BY name');
       const users = await db.query(
         `SELECT u.id, u.email, u.first_name AS "firstName", u.last_name AS "lastName", u.is_active AS "isActive",
                 u.auth_subject IS NOT NULL AS "hasLogin", coalesce(au."twoFactorEnabled", false) AS "twoFactorEnabled",
                 coalesce(array_agg(r.code ORDER BY r.code) FILTER (WHERE r.code IS NOT NULL), '{}') AS roles,
-                u.id = $1 AS "isYou"
+                u.id = $1 AS "isYou", platform.is_group_owner(u.id) AS "isOwner"
            FROM platform.app_user u
            LEFT JOIN platform.user_role ur ON ur.user_id = u.id AND ur.dealership_id = platform.current_dealership_id()
            LEFT JOIN platform.role r ON r.id = ur.role_id
@@ -132,7 +138,8 @@ export function registerUserRoutes(app: FastifyInstance) {
     if (!parsed.success) return badInput(reply, parsed.error);
     const input = parsed.data;
     return inDealership(req, async (db, staff) => {
-      requireOwner(staff);
+      requireAdmin(staff);
+      await guardOwners(db, staff, input.roles);
       await db.query('SAVEPOINT create_user');
       let id: string;
       try {
@@ -159,7 +166,8 @@ export function registerUserRoutes(app: FastifyInstance) {
     if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
     const input = parsed.data;
     return inDealership(req, async (db, staff) => {
-      requireOwner(staff);
+      requireAdmin(staff);
+      await guardOwners(db, staff, input.roles, req.params.id);
       if (req.params.id === staff.appUserId && !input.isActive) throw new HttpError(409, 'cannot_deactivate_yourself');
       const { rows: [user] } = await db.query<{ auth_subject: string | null }>(
         `UPDATE platform.app_user SET first_name = $2, last_name = $3, is_active = $4, updated_at = now()
@@ -195,7 +203,8 @@ export function registerUserRoutes(app: FastifyInstance) {
   app.post<{ Params: { id: string } }>('/api/admin/users/:id/link', (req) => {
     if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
     return inDealership(req, async (db, staff) => {
-      requireOwner(staff);
+      requireAdmin(staff);
+      await guardOwners(db, staff, [], req.params.id);
       const { rows: [user] } = await db.query<{ auth_subject: string | null; is_active: boolean }>(
         'SELECT auth_subject, is_active FROM platform.app_user WHERE id = $1', [req.params.id]);
       if (!user) throw new HttpError(404, 'not_found');

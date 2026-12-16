@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { createRouter, createWebHistory } from 'vue-router';
 import { api } from './api';
-import { isOwner, loadMe } from './session';
+import { isAdmin, isOwner, loadMe } from './session';
 import RooftopsView from './views/admin/RooftopsView.vue';
 import IntegrationsView from './views/rooftops/IntegrationsView.vue';
 import PaperworkView from './views/rooftops/PaperworkView.vue';
@@ -28,7 +28,7 @@ import SignInView from './views/SignInView.vue';
 import TwoFactorView from './views/TwoFactorView.vue';
 
 declare module 'vue-router' {
-  interface RouteMeta { public?: boolean; title?: string; ownersOnly?: boolean }
+  interface RouteMeta { public?: boolean; title?: string; ownersOnly?: boolean; adminsOnly?: boolean }
 }
 
 export const router = createRouter({
@@ -53,11 +53,11 @@ export const router = createRouter({
     { path: '/deals/:id', name: 'deal', component: DealView, meta: { title: 'Deal' } },
     { path: '/loans', name: 'loans', component: LoansView, meta: { title: 'Loans' } },
     { path: '/loans/:id', name: 'loan', component: LoanView, meta: { title: 'Loan' } },
-    { path: '/rooftop', name: 'rooftop', component: RooftopView, meta: { title: 'Rooftop', ownersOnly: true } },
+    { path: '/rooftop', name: 'rooftop', component: RooftopView, meta: { title: 'Rooftop', adminsOnly: true } },
     { path: '/rooftop/integrations', name: 'rooftop-integrations', component: IntegrationsView, meta: { title: 'Integrations', ownersOnly: true } },
-    { path: '/rooftop/paperwork', name: 'rooftop-paperwork', component: PaperworkView, meta: { title: 'Paperwork', ownersOnly: true } },
+    { path: '/rooftop/paperwork', name: 'rooftop-paperwork', component: PaperworkView, meta: { title: 'Paperwork', adminsOnly: true } },
     { path: '/admin/rooftops', name: 'admin-rooftops', component: RooftopsView, meta: { title: 'Rooftops', ownersOnly: true } },
-    { path: '/admin/users', name: 'admin-users', component: UsersView, meta: { title: 'Users', ownersOnly: true } },
+    { path: '/admin/users', name: 'admin-users', component: UsersView, meta: { title: 'Users', adminsOnly: true } },
     { path: '/forgot-password', name: 'forgot-password', component: ForgotPasswordView, meta: { public: true, title: 'Forgot password' } },
     { path: '/set-password', name: 'set-password', component: SetPasswordView, meta: { public: true, title: 'Set your password' } },
     { path: '/two-factor', name: 'two-factor', component: TwoFactorView, meta: { title: 'Two-factor sign-in' } },
@@ -74,7 +74,7 @@ router.beforeEach(async (to) => {
   if (to.name === 'setup') return { name: 'home' };
   if (to.meta.public) return true;
   if (!(await loadMe())) return { name: 'sign-in', query: to.fullPath === '/' ? {} : { next: to.fullPath } };
-  if (to.meta.ownersOnly && !isOwner.value) return { name: 'home' };
+  if ((to.meta.ownersOnly && !isOwner.value) || (to.meta.adminsOnly && !isAdmin.value)) return { name: 'home' };
   return true;
 });
 

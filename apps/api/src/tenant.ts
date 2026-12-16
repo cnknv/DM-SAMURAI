@@ -56,7 +56,9 @@ export async function inDealership<T>(
     if (me.needs_two_factor && !session.user.twoFactorEnabled) throw new HttpError(403, 'two_factor_required');
 
     await db.query("SELECT set_config('app.user_id', $1, true)", [me.id]); // who changed what (price history, audit)
-    const result = await fn(db, { appUserId: me.id, dealershipId, roles: me.roles });
+    // a dealer admin can do everything a manager can (plus the admin screens it is checked for by name)
+    const roles = me.roles.includes('admin') ? [...new Set([...me.roles, 'manager'])] : me.roles;
+    const result = await fn(db, { appUserId: me.id, dealershipId, roles });
     await db.query('COMMIT');
     return result;
   } catch (err) {

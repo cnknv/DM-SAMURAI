@@ -29,9 +29,15 @@ export const dealershipId = ref(localStorage.getItem(KEY) ?? '');
 watch(dealershipId, (id) => localStorage.setItem(KEY, id));
 
 /** The signed-in user's roles at the selected rooftop. The API checks again on every call. */
-export const myRoles = computed(() => me.value?.dealerships.find((d) => d.id === dealershipId.value)?.roles ?? []);
+export const myRoles = computed(() => {
+  const roles = me.value?.dealerships.find((d) => d.id === dealershipId.value)?.roles ?? [];
+  return roles.includes('admin') ? [...roles, 'manager'] : roles; // a dealer admin can do what a manager can, as in the API
+});
 
 /** Owner at the selected rooftop: sees the Admin section. The API checks again on every call. */
 export const isOwner = computed(
   () => !!me.value?.dealerships.find((d) => d.id === dealershipId.value)?.roles.includes('owner'),
 );
+
+/** Owner or dealer admin: Rooftop, Paperwork and Users. Integrations and Rooftops stay owner-only. */
+export const isAdmin = computed(() => isOwner.value || myRoles.value.includes('admin'));

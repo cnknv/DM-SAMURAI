@@ -15,7 +15,7 @@ import { z } from 'zod';
 import { DESK, loadDeal } from './deals.js';
 import { kysely } from './kysely.js';
 import { Pdf, usd, usDate } from './pdf.js';
-import { requireOwner } from './rooftop.js';
+import { requireAdmin } from './rooftop.js';
 import { files } from './storage.js';
 import { HttpError, inDealership, requireSession, type Staff } from './tenant.js';
 import { badInput } from './validate.js';
@@ -372,7 +372,7 @@ function sendPdf(reply: FastifyReply, data: Buffer, filename: string) {
 }
 
 export function registerPaperworkRoutes(app: FastifyInstance) {
-  // ---- logo (owners) ----
+  // ---- logo (owners, admins) ----
   app.get('/api/admin/rooftop/logo', (req, reply) =>
     inDealership(req, async (_db, staff) => {
       const data = await files.get(logoKey(staff.dealershipId));
@@ -396,7 +396,7 @@ export function registerPaperworkRoutes(app: FastifyInstance) {
       .resize({ width: 1200, height: 400, fit: 'inside', withoutEnlargement: true }).png().toBuffer()
       .catch(() => { throw new HttpError(415, 'not_an_image'); });
     return inDealership(req, async (db, staff) => {
-      requireOwner(staff);
+      requireAdmin(staff);
       await files.put(logoKey(staff.dealershipId), png);
       const { updated } = await kysely(db).updateTable('platform.dealership').set({ logo_updated_at: sql`now()` })
         .where('id', '=', staff.dealershipId).returning(sql<string>`logo_updated_at::text`.as('updated')).executeTakeFirstOrThrow();
@@ -410,7 +410,7 @@ export function registerPaperworkRoutes(app: FastifyInstance) {
 
   app.post('/api/admin/rooftop/logo/delete', (req) =>
     inDealership(req, async (db, staff) => {
-      requireOwner(staff);
+      requireAdmin(staff);
       await kysely(db).updateTable('platform.dealership').set({ logo_updated_at: null }).where('id', '=', staff.dealershipId).execute();
       await kysely(db).insertInto('platform.audit_log').values({
         dealership_id: staff.dealershipId, user_id: staff.appUserId, table_name: 'dealership', record_id: staff.dealershipId,
@@ -420,10 +420,10 @@ export function registerPaperworkRoutes(app: FastifyInstance) {
       return { ok: true };
     }));
 
-  // ---- wording (owners) ----
+  // ---- wording (owners, admins) ----
   app.get('/api/admin/rooftop/paperwork', (req) =>
     inDealership(req, async (db, staff) => {
-      requireOwner(staff);
+      requireAdmin(staff);
       const k = kysely(db);
       const [dealer, texts, documents] = await Promise.all([
         k.selectFrom('platform.dealership').select(sql<string | null>`logo_updated_at::text`.as('logo_updated_at'))
@@ -446,7 +446,7 @@ export function registerPaperworkRoutes(app: FastifyInstance) {
     const html = cleanHtml(parsed.data.html);
     if (html.length > MAX_HTML) throw new HttpError(413, 'too_long');
     return inDealership(req, async (db, staff) => {
-      requireOwner(staff);
+      requireAdmin(staff);
       const k = kysely(db);
       if (!html) await k.deleteFrom('sales.document_text').where('kind', '=', kind).execute();
       else {
@@ -463,7 +463,7 @@ export function registerPaperworkRoutes(app: FastifyInstance) {
     });
   });
 
-  // ---- the rooftop's own documents (owners) ----
+  // ---- the rooftop's own documents (owners, admins) ----
   app.post('/api/admin/rooftop/documents', async (req, reply) => {
     const parsed = CustomDocInput.safeParse(req.body);
     if (!parsed.success) return badInput(reply, parsed.error);
@@ -474,7 +474,7 @@ export function registerPaperworkRoutes(app: FastifyInstance) {
     const unknown = [...html.matchAll(FIELD_RE)].map((m) => m[1]!).find((f) => !(f in FIELDS));
     if (unknown) return reply.code(400).send({ error: 'unknown_field', field: unknown });
     return inDealership(req, async (db, staff) => {
-      requireOwner(staff);
+      requireAdmin(staff);
       const k = kysely(db);
       const values = { title: docTitle, body_html: html, in_packet: inPacket, signatures, updated_by: staff.appUserId };
       const row = id
@@ -493,7 +493,7 @@ export function registerPaperworkRoutes(app: FastifyInstance) {
   app.post<{ Params: { id: string } }>('/api/admin/rooftop/documents/:id/delete', (req) => {
     if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
     return inDealership(req, async (db, staff) => {
-      requireOwner(staff);
+      requireAdmin(staff);
       const k = kysely(db);
       const row = await k.deleteFrom('sales.custom_document').where('id', '=', req.params.id).returning('title').executeTakeFirst();
       if (!row) throw new HttpError(404, 'not_found');

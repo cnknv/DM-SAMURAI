@@ -16,6 +16,11 @@ export function requireOwner(staff: Staff) {
   if (!staff.roles.includes('owner')) throw new HttpError(403, 'owners_only');
 }
 
+/** Owner or dealer admin: rooftop settings, paperwork, users. Not integrations or adding rooftops. */
+export function requireAdmin(staff: Staff) {
+  if (!staff.roles.includes('owner') && !staff.roles.includes('admin')) throw new HttpError(403, 'admins_only');
+}
+
 const optionalText = (max: number) => z.string().trim().max(max).transform((v) => v || null);
 
 const RooftopInput = z.object({
@@ -91,7 +96,7 @@ export function registerRooftopRoutes(app: FastifyInstance) {
 
   app.get('/api/admin/rooftop', (req) =>
     inDealership(req, async (db, staff) => {
-      requireOwner(staff);
+      requireAdmin(staff);
       return kysely(db).selectFrom('platform.dealership')
         .select(['id', 'name', 'legal_name', 'address_line1', 'address_line2', 'city', 'state', 'postal_code', 'phone',
           'dealer_license_no', 'dealer_license_expires', 'tax_id', 'timezone', 'default_doc_fee', 'sales_tax_rate'])
@@ -103,7 +108,7 @@ export function registerRooftopRoutes(app: FastifyInstance) {
     if (!parsed.success) return badInput(reply, parsed.error);
     const v = parsed.data;
     return inDealership(req, async (db, staff) => {
-      requireOwner(staff);
+      requireAdmin(staff);
       const k = kysely(db);
       const before = await k.selectFrom('platform.dealership').selectAll().where('id', '=', staff.dealershipId).executeTakeFirstOrThrow();
       const row = Object.fromEntries(Object.entries(COLUMNS).map(([key, col]) => [col, v[key as keyof typeof COLUMNS]]));

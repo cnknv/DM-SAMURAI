@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- Paperwork (owners): the logo on the rooftop's documents, its own wording for the bill of sale and privacy notice,
+<!-- Paperwork (owners and dealer admins): the logo on the rooftop's documents, its own wording for the bill of sale and privacy notice,
      and its own documents (printed from a deal, with {{fields}} filled in). -->
 <script setup lang="ts">
 import { computed, reactive, ref, useTemplateRef, watch } from 'vue';

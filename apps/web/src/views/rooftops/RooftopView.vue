@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- Rooftop (owners): the selected rooftop's details, and the doc fee and tax rate new deals start with. -->
+<!-- Rooftop (owners and dealer admins): the selected rooftop's details, and the doc fee and tax rate new deals start with. -->
 <script setup lang="ts">
 import { formatPhone } from '@dmsamurai/shared/phone';
 import { US_STATES, US_TIME_ZONES } from '@dmsamurai/shared/us';

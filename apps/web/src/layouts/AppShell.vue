@@ -10,7 +10,7 @@ import DsDropdownItem from '../components/ds/DsDropdownItem.vue';
 import DsIcon from '../components/ds/DsIcon.vue';
 import DsSelect from '../components/ds/DsSelect.vue';
 import { logoMark } from '../logos';
-import { dealershipId, isOwner, me, myRoles } from '../session';
+import { dealershipId, isAdmin, isOwner, me, myRoles } from '../session';
 import { theme } from '../theme';
 
 const route = useRoute();
@@ -28,7 +28,7 @@ async function switchRooftop(id: string) {
   dealershipId.value = id;
   const list = LIST_FOR[String(route.name)];
   if (list) await router.push({ name: list });
-  else if (route.meta.ownersOnly && !isOwner.value) await router.push({ name: 'home' });
+  else if ((route.meta.ownersOnly && !isOwner.value) || (route.meta.adminsOnly && !isAdmin.value)) await router.push({ name: 'home' });
 }
 
 async function signOut() {
@@ -49,17 +49,17 @@ async function signOut() {
         <RouterLink v-if="seesLoans" class="nav-link" :to="{ name: 'loans' }"><DsIcon name="loans" />Loans</RouterLink>
         <RouterLink class="nav-link" :to="{ name: 'leads' }"><DsIcon name="leads" />Leads</RouterLink>
         <RouterLink class="nav-link" :to="{ name: 'customers' }"><DsIcon name="customers" />Customers</RouterLink>
-        <template v-if="isOwner">
+        <template v-if="isAdmin">
           <RouterLink class="nav-link" :to="{ name: 'rooftop' }" exact-active-class="active" active-class=""><DsIcon name="rooftop" />Rooftop</RouterLink>
           <!-- settings of the rooftop picked in the header -->
           <RouterLink class="nav-link" :to="{ name: 'rooftop-paperwork' }"><DsIcon name="paperwork" />Paperwork</RouterLink>
-          <RouterLink class="nav-link" :to="{ name: 'rooftop-integrations' }"><DsIcon name="plug" />Integrations</RouterLink>
+          <RouterLink v-if="isOwner" class="nav-link" :to="{ name: 'rooftop-integrations' }"><DsIcon name="plug" />Integrations</RouterLink>
         </template>
       </template>
-      <template v-if="isOwner">
+      <template v-if="isAdmin">
         <div class="app-sidebar-heading">Admin</div>
         <RouterLink class="nav-link" :to="{ name: 'admin-users' }"><DsIcon name="users" />Users</RouterLink>
-        <RouterLink class="nav-link" :to="{ name: 'admin-rooftops' }"><DsIcon name="rooftops" />Rooftops</RouterLink>
+        <RouterLink v-if="isOwner" class="nav-link" :to="{ name: 'admin-rooftops' }"><DsIcon name="rooftops" />Rooftops</RouterLink>
       </template>
     </nav>
     <div class="d-flex flex-column min-w-0">

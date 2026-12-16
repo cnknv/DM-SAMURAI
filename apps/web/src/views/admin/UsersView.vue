@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- Admin → Users (owners). Roles shown and edited are for the selected rooftop. -->
+<!-- Admin → Users (owners and dealer admins). Roles shown and edited are for the selected rooftop. -->
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
 import { api, ApiError } from '../../api';
@@ -11,12 +11,12 @@ import DsCheckbox from '../../components/ds/DsCheckbox.vue';
 import DsInput from '../../components/ds/DsInput.vue';
 import DsTable from '../../components/ds/DsTable.vue';
 import AppShell from '../../layouts/AppShell.vue';
-import { dealershipId, loadMe, me } from '../../session';
+import { dealershipId, isOwner, loadMe, me } from '../../session';
 
 interface Role { code: string; name: string; requiresTwoFactor: boolean }
 interface User {
   id: string; email: string; firstName: string; lastName: string; isActive: boolean;
-  hasLogin: boolean; twoFactorEnabled: boolean; roles: string[]; isYou: boolean;
+  hasLogin: boolean; twoFactorEnabled: boolean; roles: string[]; isYou: boolean; isOwner: boolean;
   [key: string]: unknown;
 }
 interface Link { link: string; purpose: 'invite' | 'reset'; expiresInHours: number; emailed: boolean }
@@ -26,7 +26,8 @@ const MESSAGES: Record<string, string> = {
   last_owner: 'This rooftop needs at least one active owner. Make someone else an owner first.',
   cannot_deactivate_yourself: "You can't deactivate your own account.",
   user_inactive: 'Reactivate this user first.',
-  owners_only: 'Only owners can manage users.',
+  owners_only: 'Only an owner can make someone an owner or change an owner\'s account.',
+  admins_only: 'Only owners and dealer admins can manage users.',
   two_factor_required: 'Turn on two-factor sign-in for your account first (account menu → Two-factor sign-in).',
   invalid_input: 'Check the fields: first name, last name and a valid email are required.',
 };
@@ -46,6 +47,8 @@ const users = ref<User[]>([]);
 const loadError = ref('');
 const dealershipName = computed(() => me.value?.dealerships.find((d) => d.id === dealershipId.value)?.name ?? '');
 const roleName = (code: string) => roles.value.find((r) => r.code === code)?.name ?? code;
+// only owners make owners or change an owner's account (the API checks again)
+const grantable = computed(() => roles.value.filter((r) => isOwner.value || r.code !== 'owner'));
 
 async function load() {
   loadError.value = '';
@@ -174,13 +177,13 @@ async function copy() {
             label="Work email"
             type="email"
             :readonly="form.mode === 'edit'"
-            :hint="form.mode === 'invite' ? 'They sign in with this. You get a link to give them, and it is emailed to them if email is set up (Admin → Integrations).' : undefined"
+            :hint="form.mode === 'invite' ? 'They sign in with this. You get a link to give them, and it is emailed to them if the rooftop has email set up.' : undefined"
             required
           />
           <fieldset class="vstack gap-2">
             <legend class="form-label">Roles at {{ dealershipName }}</legend>
             <DsCheckbox
-              v-for="r in roles"
+              v-for="r in grantable"
               :key="r.code"
               v-model="form.roles[r.code]"
               :label="r.name"
@@ -234,7 +237,7 @@ async function copy() {
           >No two-factor</DsBadge>
         </template>
         <template #cell-actions="{ row }">
-          <DsButton variant="text" theme="secondary" size="sm" @click="openEdit(row)">Edit</DsButton>
+          <DsButton v-if="isOwner || !row.isOwner" variant="text" theme="secondary" size="sm" @click="openEdit(row)">Edit</DsButton>
         </template>
       </DsTable>
     </div>
