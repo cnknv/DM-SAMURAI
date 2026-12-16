@@ -17,6 +17,7 @@ import { pool } from './db.js';
 import { registerSetupRoutes, setupNeeded } from './setup.js';
 import { registerRooftopRoutes } from './rooftop.js';
 import { registerIntegrationRoutes } from './integrations.js';
+import { registerFacebookRoutes } from './facebook.js';
 import { registerUserRoutes } from './users.js';
 import { registerVinRoutes } from './vin.js';
 import { HttpError, inDealership, requireSession } from './tenant.js';
@@ -47,7 +48,9 @@ app.get('/healthz', async (_req, reply) => {
   }
 });
 
-app.get('/api/meta', async () => ({ sourceUrl }));
+// the Marketplace Helper extension's download (optional; https only, so a typo can't point staff at a script URL)
+const extensionUrl = /^https:\/\//.test(process.env.DS_EXTENSION_URL ?? '') ? process.env.DS_EXTENSION_URL : null;
+app.get('/api/meta', async () => ({ sourceUrl, extensionUrl }));
 
 app.setErrorHandler((err, _req, reply) => {
   if (err instanceof HttpError) return reply.code(err.status).send({ error: err.code });
@@ -85,6 +88,7 @@ registerDealRoutes(app);
 registerLoanRoutes(app);
 registerRooftopRoutes(app);
 registerIntegrationRoutes(app);
+registerFacebookRoutes(app);
 registerPaperworkRoutes(app);
 await registerPhotoRoutes(app);
 

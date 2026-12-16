@@ -27,6 +27,9 @@ import leads from 'bootstrap-icons/icons/person-plus.svg?raw';
 import paperwork from 'bootstrap-icons/icons/file-earmark-text.svg?raw';
 import print from 'bootstrap-icons/icons/printer.svg?raw';
 import loans from 'bootstrap-icons/icons/cash-stack.svg?raw';
+import copy from 'bootstrap-icons/icons/copy.svg?raw';
+import download from 'bootstrap-icons/icons/download.svg?raw';
+import facebook from 'bootstrap-icons/icons/facebook.svg?raw';
 
 export const ICONS = {
   home: home,
@@ -55,5 +58,8 @@ export const ICONS = {
   paperwork: paperwork,
   print: print,
   loans: loans,
+  copy: copy,
+  download: download,
+  facebook: facebook,
 } as const;
 export type IconName = keyof typeof ICONS;

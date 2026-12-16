@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- Admin → Integrations (owners): email (SMTP or SendGrid) and texting (Twilio) for the selected rooftop.
+<!-- Admin → Integrations (owners): email (SMTP or SendGrid), texting (Twilio) and the Facebook feed for the selected rooftop.
      Saved secrets never come back from the API: only their last 4 characters, as a hint. -->
 <script setup lang="ts">
 import { formatPhone } from '@dmsamurai/shared/phone';
@@ -17,6 +17,7 @@ import DsTable from '../../components/ds/DsTable.vue';
 import { formatMoment } from '../../format';
 import AppShell from '../../layouts/AppShell.vue';
 import { dealershipId, me } from '../../session';
+import FacebookFeedCard from './FacebookFeedCard.vue';
 import TestSend from './TestSend.vue';
 
 interface Status { status: 'unverified' | 'active' | 'failed' | 'disabled'; lastVerifiedAt: string | null; lastError: string | null }
@@ -204,8 +205,8 @@ watch(dealershipId, () => { email.result = null; sms.result = null; sender.open 
       <div>
         <h1 class="h2 mb-1">Integrations: {{ rooftopName }}</h1>
         <p class="fg-3 mb-0">
-          Email and texting for {{ rooftopName }}. Each rooftop has its own settings: switch rooftops at the top to set up another.
-          Both are optional: without them nothing is sent, and everything else works.
+          Email, texting and the Facebook vehicle feed for {{ rooftopName }}. Each rooftop has its own settings: switch rooftops at the top to set up another.
+          All are optional: without them nothing is sent, and everything else works.
           Customers only get messages they've agreed to, outside quiet hours.
         </p>
       </div>
@@ -376,6 +377,9 @@ watch(dealershipId, () => { email.result = null; sms.result = null; sender.open 
           </div>
         </DsCard>
       </template>
+
+      <!-- ================= Facebook ================= -->
+      <FacebookFeedCard />
     </div>
   </AppShell>
 </template>

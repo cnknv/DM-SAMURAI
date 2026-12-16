@@ -15,7 +15,8 @@
     "./vin": "./dist/vin.js",
     "./db-types": "./dist/db-types.js",
     "./providers": "./dist/providers.js",
-    "./comm": "./dist/comm.js"
+    "./comm": "./dist/comm.js",
+    "./vehicle-feed": "./dist/vehicle-feed.js"
   },
   "files": [
     "dist"

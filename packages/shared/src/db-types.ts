@@ -659,6 +659,18 @@ export interface PlatformDataExportJob {
   tables: string[];
 }
 
+export interface PlatformFacebookFeed {
+  dealership_id: string;
+  enabled: Generated<boolean>;
+  footer: string | null;
+  latitude: Numeric | null;
+  listing_url: string | null;
+  longitude: Numeric | null;
+  token: string;
+  updated_at: Generated<Timestamp>;
+  updated_by: string | null;
+}
+
 export interface PlatformDealership {
   address_line1: string | null;
   address_line2: string | null;
@@ -1678,6 +1690,7 @@ export interface DB {
   "platform.data_access_grant": PlatformDataAccessGrant;
   "platform.data_export_job": PlatformDataExportJob;
   "platform.dealership": PlatformDealership;
+  "platform.facebook_feed": PlatformFacebookFeed;
   "platform.document_counter": PlatformDocumentCounter;
   "platform.external_ref": PlatformExternalRef;
   "platform.gl_account_map": PlatformGlAccountMap;

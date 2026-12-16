@@ -17,6 +17,7 @@ import { formatDate, formatInt, formatMoment, formatMoney } from '../../format';
 import AppShell from '../../layouts/AppShell.vue';
 import { dealershipId, myRoles } from '../../session';
 import InterestedLeads from './InterestedLeads.vue';
+import MarketplaceHelper from './MarketplaceHelper.vue';
 import VehiclePhotos from './VehiclePhotos.vue';
 import { BUYERS_GUIDE, COST_TYPES, FUEL_TYPES, SOURCE_LABELS, STATUS_LABELS, TITLE_BRANDS, toneBadge, vehicleName, type InventoryRow } from './inventory';
 
@@ -75,6 +76,9 @@ const sellBlocked = computed(() => {
 const canPrintGuide = computed(() => !!unit.value && unit.value.status !== 'sold'
   && myRoles.value.some((r) => ['owner', 'manager', 'office', 'sales', 'f_and_i'].includes(r)));
 const guideUrl = computed(() => `/api/inventory/${String(route.params.id)}/buyers-guide.pdf?dealership=${encodeURIComponent(dealershipId.value ?? '')}`);
+// the listing helper: cars for sale, for the people who post them (the API checks again)
+const canPostListing = computed(() => unit.value?.status === 'available'
+  && myRoles.value.some((r) => ['owner', 'manager', 'office', 'sales'].includes(r)));
 const editable = computed(() => !!detail.value?.showCost && !!unit.value && unit.value.status in SETTABLE);
 
 // ---- delete: owners, managers, office; never a car that's been on a deal (the API checks the rest) ----
@@ -221,6 +225,9 @@ async function addCost() {
           </div>
           <div v-if="canPrintGuide" class="mt-2">
             <DsButton size="sm" variant="outline" icon="print" :href="guideUrl">Print Buyers Guide</DsButton>
+          </div>
+          <div v-if="canPostListing" class="mt-2">
+            <MarketplaceHelper :unit-id="unit.id" />
           </div>
         </div>
       </div>

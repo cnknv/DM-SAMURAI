@@ -14,6 +14,7 @@ defineProps<{
   required?: boolean;
   readonly?: boolean;
   maxlength?: number;
+  rows?: number; // a multi-line textarea when set
 }>();
 const id = useId();
 </script>
@@ -21,7 +22,22 @@ const id = useId();
 <template>
   <div class="form-field">
     <label :for="id" class="form-label">{{ label }}</label>
+    <textarea
+      v-if="rows"
+      :id="id"
+      v-model="model"
+      class="form-control"
+      :class="{ 'is-invalid': error }"
+      :rows="rows"
+      :required="required"
+      :readonly="readonly"
+      :maxlength="maxlength"
+      :placeholder="placeholder"
+      :aria-invalid="error ? true : undefined"
+      :aria-describedby="error || hint ? `${id}-msg` : undefined"
+    ></textarea>
     <input
+      v-else
       :id="id"
       v-model="model"
       class="form-control"
