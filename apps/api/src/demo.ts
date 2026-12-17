@@ -85,6 +85,30 @@ export async function drawPictures(db: pg.PoolClient, dealershipId: string, appU
   return cars.length;
 }
 
+/** drawPictures in its own transaction, credited to the rooftop's first owner. Returns how many cars got one. */
+export async function drawDemoPictures(dealershipId: string): Promise<number> {
+  const db = await pool.connect();
+  const written: string[] = [];
+  try {
+    await db.query('BEGIN');
+    await db.query("SELECT set_config('app.dealership_id', $1, true)", [dealershipId]);
+    const { rows: [owner] } = await db.query<{ id: string }>(
+      `SELECT u.id FROM platform.app_user u JOIN platform.user_role ur ON ur.user_id = u.id AND ur.dealership_id = $1
+         JOIN platform.role r ON r.id = ur.role_id AND r.code = 'owner' ORDER BY u.created_at LIMIT 1`, [dealershipId]);
+    if (!owner) throw new Error('no owner at that rooftop');
+    await db.query("SELECT set_config('app.user_id', $1, true)", [owner.id]);
+    const n = await drawPictures(db, dealershipId, owner.id, written);
+    await db.query('COMMIT');
+    return n;
+  } catch (err) {
+    await db.query('ROLLBACK').catch(() => {});
+    await files.remove(written);
+    throw err;
+  } finally {
+    db.release();
+  }
+}
+
 /** Loads the demo into a rooftop that was just created. One transaction: all of it, or none of it. */
 export async function loadDemoData(dealershipId: string, authSubject: string): Promise<void> {
   const scripts = await Promise.all(SEEDS.map((f) => readFile(join(SEED_DIR, f), 'utf8')));

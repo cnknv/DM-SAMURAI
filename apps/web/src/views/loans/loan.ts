@@ -25,3 +25,16 @@ export function dpdTone(dpd: number, status: string) {
 
 const SCHEDULE_TONES: Record<string, Tone> = { paid: 'success', partial: 'warning', late: 'danger' };
 export const scheduleTone = (status: string) => toneBadge(SCHEDULE_TONES[status] ?? 'neutral');
+
+// collections
+export const ACTIVITY_TYPES: Record<string, string> = {
+  call_out: 'Called them', call_in: 'They called', sms: 'Text', email: 'Email', letter: 'Letter', visit: 'Visit', reference_call: 'Called a reference', note: 'Note',
+};
+export const CONTACTED: Record<string, string> = { borrower: 'Borrower', co_borrower: 'Co-borrower', reference: 'Reference', employer: 'Employer', none: 'No one' };
+export const OUTCOMES: Record<string, string> = {
+  promise: 'Promised to pay', paid: 'Paid', refused: 'Refused to pay', no_answer: 'No answer', left_message: 'Left a message', wrong_number: 'Wrong number',
+  dispute: 'Disputes the debt', bankruptcy_claimed: 'Says bankruptcy', other: 'Other',
+};
+export const PROMISE_STATUS: Record<string, string> = { open: 'Promised', kept: 'Kept', partially_kept: 'Part kept', broken: 'Broken' };
+const PROMISE_TONES: Record<string, Tone> = { open: 'info', kept: 'success', partially_kept: 'warning', broken: 'danger' };
+export const promiseTone = (status: string) => toneBadge(PROMISE_TONES[status] ?? 'neutral');

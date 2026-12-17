@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Expected cents were worked out independently (Python Decimal, same rules: daily simple interest, half-up per period).
 import { describe, expect, it } from 'vitest';
-import { dueDate, interestFor, planLoan, splitPayment } from './loan.js';
+import { money } from './money.js';
+import { dueDate, interestFor, paymentsFor, planLoan, splitPayment } from './loan.js';
 
 describe('planLoan', () => {
   it('0 % APR: equal payments, the last takes the leftover cent', () => {
@@ -56,5 +57,22 @@ describe('splitPayment', () => {
   it('exactly the payoff is fine; a cent more is not', () => {
     expect(splitPayment('110.01', { fees: '0.00', interest: '10.01', principal: '100.00' })).toEqual({ fees: '0.00', interest: '10.01', principal: '100.00' });
     expect(() => splitPayment('110.02', { fees: '0.00', interest: '10.01', principal: '100.00' })).toThrow();
+  });
+});
+
+describe('paymentsFor', () => {
+  it('rounds the count up so the payment stays at or under the target', () => {
+    const n = paymentsFor('8500.00', '24.99', '105.00', 'weekly');
+    expect(n).toBe(103);
+    const p = planLoan({ principal: '8500.00', aprPercent: '24.99', payments: n!, frequency: 'weekly', contractDate: '2026-03-02', firstDueDate: '2026-03-09' });
+    expect(money(p.payment).lte(money('105.00'))).toBe(true);
+  });
+  it('0 % APR and an exact fit', () => {
+    expect(paymentsFor('1000.00', '0', '100.00', 'monthly')).toBe(10);
+    expect(paymentsFor('1000.00', '0', '99.99', 'monthly')).toBe(11);
+  });
+  it('null when the payment does not cover the interest', () => {
+    expect(paymentsFor('10000.00', '24', '40.00', 'weekly')).toBeNull(); // weekly interest is about 46.15
+    expect(paymentsFor('0', '10', '50.00', 'weekly')).toBeNull();
   });
 });

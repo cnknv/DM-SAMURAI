@@ -44,3 +44,6 @@ echo "7 photo counts match:         $(Q "SELECT bool_and(photos_count = 1) FROM 
 echo "8 demo VINs are not the seed: $(Q "SELECT count(*) = 0 FROM master.vehicle WHERE vin = '2HGFC2F70KH512483'")"
 echo "9 picture files written:      $(docker exec $C sh -c 'find /tmp/uploads -name "*.webp" | wc -l' | tr -d ' ')"
 echo "10 doc fee from the wizard:   $(Q "SELECT string_agg(DISTINCT amount::text, ',') FROM sales.deal_fee WHERE fee_code = 'doc_fee'")"
+echo "11 BHPH loans:                $(Q "SELECT count(*)||' loans, '||count(*) FILTER (WHERE days_past_due > 0)||' past due, '||count(*) FILTER (WHERE status = 'paid_off')||' paid off' FROM bhph.loan_account")"
+echo "12 ledgers replay:            $(Q "SELECT bool_and(ok) FROM (SELECT sum(g.principal_delta) = l.principal_balance AND sum(g.fees_delta) = l.fees_due ok FROM bhph.loan_account l JOIN bhph.loan_ledger g ON g.loan_account_id = l.id GROUP BY l.id) x")"
+echo "13 demo login removed:        $(Q "SELECT count(*) FROM platform.app_user WHERE email LIKE 'demo-data-%' AND (is_active OR auth_subject IS NOT NULL)")"

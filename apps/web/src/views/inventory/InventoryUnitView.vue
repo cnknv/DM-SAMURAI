@@ -214,21 +214,15 @@ async function addCost() {
           <div v-if="detail?.showCost && unit.potential_gross" class="small" :class="unit.potential_gross.startsWith('-') ? 'fg-danger' : 'fg-3'">
             {{ formatMoney(unit.potential_gross, true) }} gross
           </div>
-          <div class="mt-2">
-            <template v-if="showSell">
-              <DsButton size="sm" icon="sell" :disabled="!!sellBlocked" @click="$router.push({ name: 'deal-add', query: { unit: unit.id } })">Sell this car</DsButton>
-              <div v-if="sellBlocked" class="small fg-3 mt-1">{{ sellBlocked }}</div>
-            </template>
-            <RouterLink v-else-if="detail?.deal" class="small" :to="{ name: 'deal', params: { id: detail.deal.id } }">
-              {{ detail.deal.status === 'finalized' ? 'Sold on' : 'On' }} deal {{ detail.deal.deal_number }} →
-            </RouterLink>
+          <div class="d-flex flex-wrap justify-content-end gap-2 mt-2">
+            <DsButton v-if="showSell" size="sm" icon="sell" :disabled="!!sellBlocked" @click="$router.push({ name: 'deal-add', query: { unit: unit.id } })">Sell this car</DsButton>
+            <DsButton v-if="canPrintGuide" size="sm" variant="outline" icon="print" :href="guideUrl">Print Buyers Guide</DsButton>
+            <MarketplaceHelper v-if="canPostListing" :unit-id="unit.id" />
           </div>
-          <div v-if="canPrintGuide" class="mt-2">
-            <DsButton size="sm" variant="outline" icon="print" :href="guideUrl">Print Buyers Guide</DsButton>
-          </div>
-          <div v-if="canPostListing" class="mt-2">
-            <MarketplaceHelper :unit-id="unit.id" />
-          </div>
+          <div v-if="showSell && sellBlocked" class="small fg-3 mt-1">{{ sellBlocked }}</div>
+          <RouterLink v-else-if="!showSell && detail?.deal" class="d-inline-block small mt-1" :to="{ name: 'deal', params: { id: detail.deal.id } }">
+            {{ detail.deal.status === 'finalized' ? 'Sold on' : 'On' }} deal {{ detail.deal.deal_number }} →
+          </RouterLink>
         </div>
       </div>
 

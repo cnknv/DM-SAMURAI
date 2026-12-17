@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Live stack's Caddy serving both sites: copy to deploy/Caddyfile.local. See README.md.
+# Upstreams use container names: on the shared network both stacks have a service called "app".
+(site) {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "geolocation=(), microphone=()"
+		-Server
+	}
+	request_body {
+		max_size 50MB
+	}
+}
+
+{$DS_DOMAIN} {
+	import site
+	reverse_proxy dmsamurai-app-1:3000
+}
+
+{$DS_UAT_DOMAIN} {
+	import site
+	header X-Robots-Tag "noindex, nofollow"
+	reverse_proxy dmsamurai-uat-app-1:3000
+}

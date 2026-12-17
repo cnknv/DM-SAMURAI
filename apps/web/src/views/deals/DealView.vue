@@ -3,7 +3,7 @@
      code the server uses (@dmsamurai/shared/deal). Finalizing marks the car sold and posts the sale. -->
 <script setup lang="ts">
 import { dealTotals, monthlyPayment } from '@dmsamurai/shared/deal';
-import { planLoan, type Frequency } from '@dmsamurai/shared/loan';
+import { paymentsFor, planLoan, type Frequency } from '@dmsamurai/shared/loan';
 import { money } from '@dmsamurai/shared/money';
 import { computed, reactive, ref, useTemplateRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -173,6 +173,11 @@ const plan = computed(() => {
     return null;
   }
 });
+// "what payment do you want?": the count of payments that gets there. BHPH: it fills Number of payments while it is set.
+const target = ref('');
+const targetCount = computed(() => isBhph.value && target.value ? paymentsFor(totals.value.balanceDue, amt(f.loan.apr), amt(target.value), f.loan.frequency) : null);
+watch(targetCount, (n) => { if (n && n <= 520) f.loan.payments = String(n); });
+const termEstimate = computed(() => outside.value && f.payment && !money(amt(f.payment)).isZero() ? paymentsFor(totals.value.balanceDue, amt(f.apr), amt(f.payment), 'monthly') : null);
 const estimate = computed(() => {
   const n = Number(f.termMonths);
   if (!outside.value || !Number.isInteger(n) || n < 1 || n > 120 || !money(totals.value.balanceDue).gt(0)) return '';
@@ -421,7 +426,8 @@ const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0'
                   </div>
                   <div class="grid gap-4 md:grid-cols-4">
                     <DsInput v-model="f.apr" label="APR %" inputmode="decimal" :maxlength="7" :error="errors.apr" />
-                    <DsInput v-model="f.termMonths" label="Term (months)" inputmode="numeric" :maxlength="3" :error="errors.termMonths" />
+                    <DsInput v-model="f.termMonths" label="Term (months)" inputmode="numeric" :maxlength="3" :error="errors.termMonths"
+                      :hint="termEstimate && String(termEstimate) !== f.termMonths ? `About ${termEstimate} at this payment` : undefined" />
                     <DsMoney v-model="f.payment" label="Monthly payment" :hint="estimate ? `About ${formatMoney(estimate)} at this APR` : undefined" :error="errors.payment" />
                     <DsDate v-model="f.firstPaymentDate" label="First payment" />
                   </div>
@@ -434,11 +440,13 @@ const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0'
                   <div class="grid gap-4 md:grid-cols-4">
                     <DsInput v-model="f.loan.apr" label="APR %" inputmode="decimal" :maxlength="7" :error="errors['loan.apr']"
                       :hint="detail.stateRule?.max_apr ? `${detail.stateRule.state} maximum ${detail.stateRule.max_apr} %` : undefined" />
-                    <DsInput v-model="f.loan.payments" label="Number of payments" inputmode="numeric" :maxlength="3" :error="errors['loan.payments']" />
                     <DsSelect v-model="f.loan.frequency" label="Paid" :options="FREQUENCIES" />
-                    <DsDate v-model="f.loan.firstDueDate" label="First payment due" :error="errors['loan.firstDueDate']" />
+                    <DsMoney v-model="target" label="Payment you want" :error="target && !targetCount ? 'Too low to pay it off at this APR' : targetCount && targetCount > 520 ? 'Too many payments' : undefined"
+                      hint="Optional: fills Number of payments" />
+                    <DsInput v-model="f.loan.payments" label="Number of payments" inputmode="numeric" :maxlength="3" :error="errors['loan.payments']" />
                   </div>
                   <div class="grid gap-4 md:grid-cols-4">
+                    <DsDate v-model="f.loan.firstDueDate" label="First payment due" :error="errors['loan.firstDueDate']" />
                     <DsMoney v-model="f.loan.lateFee" label="Late fee" :error="errors['loan.lateFeeAmount']"
                       :hint="detail.stateRule?.late_fee_max_amount ? `${detail.stateRule.state} maximum ${formatMoney(detail.stateRule.late_fee_max_amount)}` : undefined" />
                     <DsInput v-model="f.loan.graceDays" label="Grace days" inputmode="numeric" :maxlength="2" :error="errors['loan.lateFeeGraceDays']"

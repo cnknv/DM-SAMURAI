@@ -87,6 +87,19 @@ export function planLoan(l: LoanInput): LoanPlan {
   };
 }
 
+/** How many payments of at most `payment` pay off `principal` (even periods, like the first guess in planLoan).
+ *  Rounded up, so the level payment for that count is at or under `payment`. null when the payment never pays it off. */
+export function paymentsFor(principal: string, aprPercent: string, payment: string, frequency: Frequency): number | null {
+  const p = money(principal), a = money(payment);
+  if (!p.gt(0) || !a.gt(0)) return null;
+  const r = money(aprPercent).dividedBy(100 * PER_YEAR[frequency]);
+  const n = r.isZero() ? p.dividedBy(a) : (() => {
+    const left = money('1').minus(p.times(r).dividedBy(a));
+    return left.gt(0) ? left.ln().negated().dividedBy(r.plus(1).ln()) : null;
+  })();
+  return n ? n.toDecimalPlaces(6).ceil().toNumber() : null; // 6 places: so 10.0000000001 counts as 10
+}
+
 export interface Split { fees: string; interest: string; principal: string }
 
 /** A payment pays fees first, then interest, then principal. Throws if it is more than the payoff. */

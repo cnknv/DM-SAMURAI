@@ -155,7 +155,12 @@ async function assessLoans() {
   const { rows } = await pool.query<{ id: string }>('SELECT bhph.dealerships_with_active_loans() AS id');
   for (const { id } of rows) {
     try {
-      const fees = await inDealership(id, async (db) => (await db.query<{ n: number }>('SELECT bhph.assess_loans() AS n')).rows[0]!.n);
+      const fees = await inDealership(id, async (db) => {
+        // a promise to pay with nothing paid by its day is broken (payments mark them kept as they come in)
+        await db.query(`UPDATE bhph.promise_to_pay SET status = 'broken' WHERE status = 'open'
+          AND promised_date < (SELECT (now() AT TIME ZONE timezone)::date FROM platform.dealership WHERE id = platform.current_dealership_id())`);
+        return (await db.query<{ n: number }>('SELECT bhph.assess_loans() AS n')).rows[0]!.n;
+      });
       if (fees) console.log(`loans: dealership ${id}: ${fees} late fee(s) charged`);
     } catch (err) {
       console.error(`loans: dealership ${id}: ${(err as Error).message}`);

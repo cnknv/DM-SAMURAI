@@ -215,6 +215,7 @@ export interface BhphStateRule {
   late_fee_max_pct: Numeric | null;
   max_apr: Numeric | null;
   notes: string | null;
+  nsf_fee_max_amount: Numeric | null;
   post_repo_notice_days: number | null;
   reviewed_at: string | null;
   right_to_cure_days: number | null;

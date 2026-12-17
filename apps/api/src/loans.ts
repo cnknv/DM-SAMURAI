@@ -4,6 +4,7 @@
 // payment comes in; a payment pays fees, then interest, then principal (packages/shared/loan.ts). Every change to what
 // the customer owes is one append-only bhph.loan_ledger row (rule 5) plus a balanced accounting entry (rule 6), in the
 // same transaction. Late fees and days past due come from the worker's daily run (bhph.assess_loans).
+// Collections: call notes and promises to pay on a loan, and returning a payment that bounced (NSF).
 import { daysBetween } from '@dmsamurai/shared/dates';
 import { interestFor, splitPayment } from '@dmsamurai/shared/loan';
 import { Money, money, toCents } from '@dmsamurai/shared/money';
@@ -24,6 +25,20 @@ export const PAYMENT_METHODS = ['cash', 'check', 'money_order', 'debit_card', 'c
 const ListQuery = z.object({
   status: z.enum(['active', 'past_due', 'paid_off', 'closed', 'all']).default('active'),
   q: z.string().trim().max(100).optional(),
+});
+
+export const ACTIVITY_TYPES = ['call_out', 'call_in', 'sms', 'email', 'letter', 'visit', 'reference_call', 'note'] as const;
+const ActivityInput = z.object({
+  activityType: z.enum(ACTIVITY_TYPES),
+  contacted: z.enum(['borrower', 'co_borrower', 'reference', 'employer', 'none']).nullable().optional(),
+  outcome: z.enum(['promise', 'paid', 'refused', 'no_answer', 'left_message', 'wrong_number', 'dispute', 'bankruptcy_claimed', 'other']).nullable().optional(),
+  note: z.string().trim().max(1000).optional(),
+  promise: z.object({ amount: amount('9999999.99'), date: calendarDate }).optional(),
+}).refine((v) => (v.outcome === 'promise') === !!v.promise, { path: ['promise'], message: 'a promise to pay needs its amount and date' });
+
+const ReverseInput = z.object({
+  reason: z.string().trim().min(1).max(200),
+  nsfFee: amount('9999.99').optional(), // returned-payment fee, capped by the state's rule
 });
 
 const PaymentInput = z.object({
@@ -68,7 +83,12 @@ export function registerLoanRoutes(app: FastifyInstance) {
         .innerJoin('master.v_customer_list as c', 'c.id', 'l.borrower_id')
         .innerJoin('master.vehicle as v', 'v.id', 'l.vehicle_id')
         .select(['l.id', 'l.account_number', 'l.status', 'l.payment_amount', 'l.payment_frequency', 'l.next_due_date', 'l.days_past_due',
-          'l.principal_balance', 'l.fees_due', 'l.last_payment_at', 'c.display_name as borrower_name', 'v.model_year', 'v.make', 'v.model']);
+          'l.principal_balance', 'l.fees_due', 'l.last_payment_at', 'c.display_name as borrower_name', 'c.phone as borrower_phone', 'v.model_year', 'v.make', 'v.model',
+          // what it takes to be current: unpaid late installments plus fees
+          sql<string>`l.fees_due + (SELECT coalesce(sum(s.amount_due - s.amount_paid), 0) FROM bhph.payment_schedule s WHERE s.loan_account_id = l.id AND s.status = 'late')`.as('past_due_amount'),
+          sql<string | null>`(SELECT max(a.occurred_at) FROM bhph.collection_activity a WHERE a.loan_account_id = l.id)`.as('last_contact_at'),
+          sql<{ amount: string; date: string; status: string } | null>`(SELECT json_build_object('amount', p.promised_amount::text, 'date', p.promised_date, 'status', p.status)
+            FROM bhph.promise_to_pay p WHERE p.loan_account_id = l.id ORDER BY p.promised_date DESC LIMIT 1)`.as('promise')]);
       if (status === 'past_due') query = query.where('l.status', '=', 'active').where('l.days_past_due', '>', 0);
       else if (status !== 'all') query = query.where('l.status', '=', status);
       if (q) {
@@ -85,7 +105,7 @@ export function registerLoanRoutes(app: FastifyInstance) {
       requireRole(staff, VIEWERS);
       const k = kysely(db);
       const loan = await loadLoan(k, req.params.id);
-      const [schedule, payments, ledger, date] = await Promise.all([
+      const [schedule, payments, ledger, date, activities] = await Promise.all([
         k.selectFrom('bhph.payment_schedule').select(['installment_no', 'due_date', 'amount_due', 'amount_paid', 'status', 'paid_at', 'late_fee_charged'])
           .where('loan_account_id', '=', loan.id).orderBy('installment_no').execute(),
         k.selectFrom('bhph.loan_payment as p').leftJoin('platform.app_user as u', 'u.id', 'p.received_by')
@@ -96,11 +116,17 @@ export function registerLoanRoutes(app: FastifyInstance) {
           'principal_balance_after', 'interest_due_after', 'fees_due_after', 'memo', 'created_at'])
           .where('loan_account_id', '=', loan.id).orderBy('id', 'desc').execute(),
         today(k, staff.dealershipId),
+        k.selectFrom('bhph.collection_activity as a').leftJoin('platform.app_user as u', 'u.id', 'a.collector_id')
+          .leftJoin('bhph.promise_to_pay as p', 'p.collection_activity_id', 'a.id')
+          .select(['a.id', 'a.activity_type', 'a.contacted', 'a.outcome', 'a.note', 'a.occurred_at', 'p.promised_amount', 'p.promised_date', 'p.status as promise_status',
+            sql<string | null>`u.first_name || ' ' || u.last_name`.as('collector')])
+          .where('a.loan_account_id', '=', loan.id).orderBy('a.occurred_at', 'desc').execute(),
       ]);
       return {
-        loan, schedule, payments, ledger,
+        loan, schedule, payments, ledger, activities,
         payoff: loan.status === 'active' ? payoffOn(loan, date) : null,
         canTakePayment: has(staff, TAKERS) && loan.status === 'active',
+        canCollect: has(staff, TAKERS), // log calls, return a bounced payment
       };
     });
   });
@@ -205,9 +231,165 @@ export function registerLoanRoutes(app: FastifyInstance) {
         ...(paidOff ? { status: 'paid_off', closed_at: eff } : {}),
       }).where('id', '=', locked.id).execute();
 
+      await settlePromises(k, locked.id, todayDate);
       await outbox(k, staff.dealershipId, 'loan.payment_received', 'loan_account', locked.id,
         { accountNumber: acct, receiptNumber: receipt, amount: input.amount, effectiveDate: eff, ...split, paidOff });
       return { id: payment.id, receiptNumber: receipt, split, balance: after, paidOff };
     });
   });
+
+  // a call, text, visit… on the loan, with the customer's promise to pay if they made one
+  app.post<{ Params: { id: string } }>('/api/loans/:id/activities', async (req, reply) => {
+    if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
+    const parsed = ActivityInput.safeParse(req.body);
+    if (!parsed.success) return badInput(reply, parsed.error);
+    const v = parsed.data;
+    return inDealership(req, async (db, staff) => {
+      requireRole(staff, TAKERS);
+      const k = kysely(db);
+      const loan = await k.selectFrom('bhph.loan_account').select(['id', 'status']).where('id', '=', req.params.id).executeTakeFirst();
+      if (!loan) throw new HttpError(404, 'not_found');
+      if (v.promise) {
+        if (loan.status !== 'active') throw new HttpError(409, 'loan_not_active');
+        const issue = !money(v.promise.amount).gt(0) ? { path: 'promise.amount', message: 'must be more than 0' }
+          : v.promise.date < await today(k, staff.dealershipId) ? { path: 'promise.date', message: "can't be in the past" } : null;
+        if (issue) return reply.code(400).send({ error: 'invalid_input', issues: [issue] });
+      }
+      const activity = await k.insertInto('bhph.collection_activity').values({
+        loan_account_id: loan.id, collector_id: staff.appUserId, activity_type: v.activityType, contacted: v.contacted ?? null,
+        outcome: v.outcome ?? null, note: v.note || null,
+      }).returning('id').executeTakeFirstOrThrow();
+      if (v.promise) {
+        await k.insertInto('bhph.promise_to_pay').values({
+          loan_account_id: loan.id, collection_activity_id: activity.id, promised_amount: v.promise.amount, promised_date: v.promise.date,
+        }).execute();
+      }
+      return { id: activity.id };
+    });
+  });
+
+  // A payment came back (bounced check, NSF, chargeback): undo it with new ledger rows and a reversing entry, optionally
+  // charge a returned-payment fee. The payment row is only marked reversed; nothing is edited.
+  app.post<{ Params: { id: string; paymentId: string } }>('/api/loans/:id/payments/:paymentId/reverse', async (req, reply) => {
+    if (!UUID.safeParse(req.params.id).success || !UUID.safeParse(req.params.paymentId).success) throw new HttpError(404, 'not_found');
+    const parsed = ReverseInput.safeParse(req.body);
+    if (!parsed.success) return badInput(reply, parsed.error);
+    const { reason } = parsed.data;
+    const fee = parsed.data.nsfFee && money(parsed.data.nsfFee).gt(0) ? toCents(money(parsed.data.nsfFee)) : null;
+    return inDealership(req, async (db, staff) => {
+      requireRole(staff, TAKERS);
+      const k = kysely(db);
+      const loan = await k.selectFrom('bhph.loan_account').selectAll().where('id', '=', req.params.id).forUpdate().executeTakeFirst();
+      if (!loan) throw new HttpError(404, 'not_found');
+      if (loan.status !== 'active' && loan.status !== 'paid_off') throw new HttpError(409, 'loan_not_active');
+      const p = await k.selectFrom('bhph.loan_payment').selectAll().where('id', '=', req.params.paymentId).where('loan_account_id', '=', loan.id).executeTakeFirst();
+      if (!p) throw new HttpError(404, 'not_found');
+      if (p.reversed_at) throw new HttpError(409, 'already_reversed');
+      // shortcut: only the newest payment can be returned, so no later interest was figured on the wrong balance;
+      // returning an older one would need interest re-run from that day.
+      const newer = await k.selectFrom('bhph.loan_payment').select('id').where('loan_account_id', '=', loan.id).where('reversed_at', 'is', null)
+        .where('id', '<>', p.id).where('received_at', '>', p.received_at).executeTakeFirst();
+      if (newer) throw new HttpError(409, 'not_latest_payment');
+      if (fee) {
+        const rule = await k.selectFrom('platform.dealership as d').leftJoin('bhph.state_rule as r', 'r.state', 'd.state')
+          .select('r.nsf_fee_max_amount').where('d.id', '=', staff.dealershipId).executeTakeFirst();
+        if (rule?.nsf_fee_max_amount && money(fee).gt(money(rule.nsf_fee_max_amount))) {
+          return reply.code(400).send({ error: 'invalid_input', issues: [{ path: 'nsfFee', message: `can't be more than ${rule.nsf_fee_max_amount} in this state` }] });
+        }
+      }
+      const todayDate = await today(k, staff.dealershipId);
+      const acct = loan.account_number;
+
+      // 1. put back what the payment paid
+      const paid = await k.selectFrom('bhph.loan_ledger').select(['principal_delta', 'interest_delta', 'fees_delta'])
+        .where('loan_payment_id', '=', p.id).where('txn_type', '=', 'payment').executeTakeFirstOrThrow();
+      const after = {
+        principal: toCents(money(loan.principal_balance).minus(money(paid.principal_delta))),
+        interest: toCents(money(loan.interest_due).minus(money(paid.interest_delta))),
+        fees: toCents(money(loan.fees_due).minus(money(paid.fees_delta))),
+      };
+      await k.insertInto('bhph.loan_ledger').values({
+        loan_account_id: loan.id, txn_type: 'payment_reversal', effective_date: todayDate, loan_payment_id: p.id,
+        principal_delta: toCents(money(paid.principal_delta).neg()), interest_delta: toCents(money(paid.interest_delta).neg()),
+        fees_delta: toCents(money(paid.fees_delta).neg()),
+        principal_balance_after: after.principal, interest_due_after: after.interest, fees_due_after: after.fees,
+        memo: `Returned ${p.receipt_number}: ${reason}`, created_by: staff.appUserId,
+      }).execute();
+      const orig = await k.selectFrom('platform.accounting_entry').select('id').where('source_type', '=', 'loan_payment').where('source_id', '=', p.id)
+        .where('reverses_entry_id', 'is', null).executeTakeFirstOrThrow();
+      const lines = await k.selectFrom('platform.accounting_line').select(['posting_code', 'control_number', 'debit', 'credit'])
+        .where('entry_id', '=', orig.id).execute();
+      const { id: revId } = await k.insertInto('platform.accounting_entry').values({
+        dealership_id: staff.dealershipId, journal_code: 'CASH', accounting_date: todayDate, source_type: 'loan_payment', source_id: p.id,
+        reverses_entry_id: orig.id, description: `Returned payment ${p.receipt_number}, loan ${acct}`,
+      }).returning('id').executeTakeFirstOrThrow();
+      await k.insertInto('platform.accounting_line').values(lines.map((l) => ({
+        entry_id: revId, posting_code: l.posting_code, control_number: l.control_number, debit: l.credit, credit: l.debit,
+      }))).execute();
+      await k.updateTable('bhph.loan_payment').set({ reversed_at: sql`now()`, reversal_reason: reason }).where('id', '=', p.id).execute();
+
+      // 2. the returned-payment fee
+      if (fee) {
+        await k.insertInto('bhph.loan_ledger').values({
+          loan_account_id: loan.id, txn_type: 'nsf_fee', effective_date: todayDate, fees_delta: fee,
+          principal_balance_after: after.principal, interest_due_after: after.interest, fees_due_after: toCents(money(after.fees).plus(money(fee))),
+          memo: `Returned payment fee, ${p.receipt_number}`, created_by: staff.appUserId,
+        }).execute();
+        const { id: feeId } = await k.insertInto('platform.accounting_entry').values({
+          dealership_id: staff.dealershipId, journal_code: 'BHPH', accounting_date: todayDate, source_type: 'loan_account', source_id: loan.id,
+          description: `Returned payment fee, loan ${acct}, ${p.receipt_number}`,
+        }).returning('id').executeTakeFirstOrThrow();
+        await k.insertInto('platform.accounting_line').values([
+          { entry_id: feeId, posting_code: 'BHPH_FEES_RECV', control_number: acct, debit: fee, credit: '0' },
+          { entry_id: feeId, posting_code: 'BHPH_FEE_INCOME', control_number: acct, debit: '0', credit: fee },
+        ]).execute();
+      }
+
+      // 3. the schedule: take back what went to interest and principal, newest installments first (it paid oldest first)
+      let back = money(paid.interest_delta).plus(money(paid.principal_delta)).neg();
+      const installments = await k.selectFrom('bhph.payment_schedule').select(['installment_no', 'due_date', 'amount_due', 'amount_paid', 'status', 'paid_at'])
+        .where('loan_account_id', '=', loan.id).where('status', 'in', ['scheduled', 'partial', 'late', 'paid']).orderBy('installment_no', 'desc').execute();
+      for (const s of installments) {
+        const take = Money.min(back, money(s.amount_paid));
+        back = back.minus(take);
+        const left = money(s.amount_paid).minus(take);
+        const full = left.gte(money(s.amount_due));
+        // untouched, unless a payoff marked it paid without paying all of it
+        if (take.isZero() && (s.status !== 'paid' || full)) continue;
+        await k.updateTable('bhph.payment_schedule').set({
+          amount_paid: toCents(left), paid_at: full ? s.paid_at : null,
+          status: full ? 'paid' : s.due_date < todayDate ? 'late' : left.gt(0) ? 'partial' : 'scheduled',
+        }).where('loan_account_id', '=', loan.id).where('installment_no', '=', s.installment_no).execute();
+      }
+      const next = await k.selectFrom('bhph.payment_schedule').select((e) => e.fn.min('due_date').as('due'))
+        .where('loan_account_id', '=', loan.id).where('status', 'in', ['scheduled', 'partial', 'late']).executeTakeFirst();
+      const nextDue = (next?.due as string | null | undefined) ?? null;
+      await k.updateTable('bhph.loan_account').set({
+        status: 'active', closed_at: null, next_due_date: nextDue,
+        days_past_due: nextDue && nextDue < todayDate ? daysBetween(nextDue, todayDate) : 0,
+      }).where('id', '=', loan.id).execute();
+
+      await settlePromises(k, loan.id, todayDate, p.id);
+      await outbox(k, staff.dealershipId, 'loan.payment_reversed', 'loan_account', loan.id,
+        { accountNumber: acct, receiptNumber: p.receipt_number, amount: p.amount, reason, nsfFee: fee });
+      return { ok: true, balance: { ...after, fees: fee ? toCents(money(after.fees).plus(money(fee))) : after.fees } };
+    });
+  });
+}
+
+/** A promise is kept once the payments since it was made add up to it. Re-checks open and part-kept promises, and the
+ *  ones a returned payment had kept. Broken = nothing paid by the promised day (also set by the worker's run). */
+async function settlePromises(k: Kysely<DB>, loanId: string, todayDate: string, returnedPaymentId?: string) {
+  const promises = await k.selectFrom('bhph.promise_to_pay as p').innerJoin('bhph.collection_activity as a', 'a.id', 'p.collection_activity_id')
+    .select(['p.id', 'p.promised_amount', 'p.promised_date',
+      sql<string>`(SELECT coalesce(sum(x.amount), 0) FROM bhph.loan_payment x WHERE x.loan_account_id = p.loan_account_id AND x.reversed_at IS NULL AND x.received_at >= a.occurred_at)`.as('paid'),
+      sql<string | null>`(SELECT x.id FROM bhph.loan_payment x WHERE x.loan_account_id = p.loan_account_id AND x.reversed_at IS NULL AND x.received_at >= a.occurred_at ORDER BY x.received_at DESC LIMIT 1)`.as('last_payment_id')])
+    .where('p.loan_account_id', '=', loanId)
+    .where((w) => w.or([w('p.status', 'in', ['open', 'partially_kept']), ...(returnedPaymentId ? [w('p.loan_payment_id', '=', returnedPaymentId)] : [])]))
+    .execute();
+  for (const p of promises) {
+    const paid = money(p.paid);
+    const status = paid.gte(money(p.promised_amount)) ? 'kept' : paid.gt(0) ? 'partially_kept' : p.promised_date < todayDate ? 'broken' : 'open';
+    await k.updateTable('bhph.promise_to_pay').set({ status, loan_payment_id: paid.gt(0) ? p.last_payment_id : null }).where('id', '=', p.id).execute();
+  }
 }

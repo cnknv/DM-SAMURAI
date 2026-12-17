@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { auth, MIN_PASSWORD_LENGTH } from './auth.js';
 import { pool } from './db.js';
 import { loadDemoData } from './demo.js';
+import { loadDemoLoans } from './demo-loans.js';
 import { HttpError } from './tenant.js';
 import { amount, badInput } from './validate.js';
 
@@ -73,6 +74,8 @@ export function registerSetupRoutes(app: FastifyInstance) {
         req.log.error({ err }, 'demo data failed to load');
         return { ok: true, demoData: 'failed' };
       }
+      // the loans go through the API, after the seeds are committed; without them the demo still works
+      await loadDemoLoans(dealershipId).catch((err: unknown) => req.log.error({ err }, 'demo loans failed to load'));
     }
     return { ok: true, demoData: demoData ? 'loaded' : 'none' };
   });

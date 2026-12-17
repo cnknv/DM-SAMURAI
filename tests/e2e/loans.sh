@@ -3,7 +3,8 @@
 # E2E test of BHPH loans on a throwaway "ZZ Loans" org (state "ZZ", with its own test lending rule):
 # the desk checks the terms against the state rule, finalizing opens the loan (schedule, ledger, notes receivable),
 # the contract and schedule print, the daily run charges late fees once and counts days past due, a payment pays
-# fees → interest → principal with a balanced entry, the deal can't be unwound once the loan has activity, payoff closes it.
+# fees → interest → principal with a balanced entry, the deal can't be unwound once the loan has activity, collections
+# (calls, promises kept by payments, a bounced payment returned with a capped fee), payoff closes it and a returned payoff reopens it.
 set -u
 cd "$(dirname "$0")/../.."; source .env
 PSQL="docker compose exec -T postgres psql -U $POSTGRES_USER -d $POSTGRES_DB -At -v ON_ERROR_STOP=1"
@@ -20,6 +21,8 @@ DELETE FROM auth."rateLimit" WHERE key LIKE '%/sign-in/%';
 SET session_replication_role = replica;
 DELETE FROM bhph.loan_ledger WHERE loan_account_id IN (SELECT id FROM bhph.loan_account WHERE dealership_id = '$D');
 SET session_replication_role = origin;
+DELETE FROM bhph.promise_to_pay WHERE loan_account_id IN (SELECT id FROM bhph.loan_account WHERE dealership_id = '$D');
+DELETE FROM bhph.collection_activity WHERE loan_account_id IN (SELECT id FROM bhph.loan_account WHERE dealership_id = '$D');
 DELETE FROM bhph.loan_payment WHERE loan_account_id IN (SELECT id FROM bhph.loan_account WHERE dealership_id = '$D');
 DELETE FROM bhph.loan_account WHERE dealership_id = '$D';
 DELETE FROM platform.accounting_line WHERE entry_id IN (SELECT id FROM platform.accounting_entry WHERE dealership_id = '$D');
@@ -60,7 +63,7 @@ pdf() { curl -sk -b $CJ -o "$PDF" -w '%{http_code}' "$B$1" > "$PDF.code"; echo "
 assess() { q "BEGIN; SELECT set_config('app.dealership_id', '$D', true); SELECT bhph.assess_loans('$TODAY'); COMMIT;" | sed -n 3p; }
 
 $PSQL >/dev/null <<SQL
-INSERT INTO bhph.state_rule (state, max_apr, late_fee_max_amount, late_fee_grace_days, notes) VALUES ('ZZ', 30, 25, 10, 'e2e test rule');
+INSERT INTO bhph.state_rule (state, max_apr, late_fee_max_amount, late_fee_grace_days, nsf_fee_max_amount, notes) VALUES ('ZZ', 30, 25, 10, 30, 'e2e test rule');
 INSERT INTO platform.organization (id, name) VALUES ('$ORG', 'ZZ Loans');
 INSERT INTO platform.dealership (id, organization_id, name, timezone, state, default_doc_fee, sales_tax_rate)
   VALUES ('$D', '$ORG', 'ZZ Loan Motors', 'America/Chicago', 'ZZ', 150, 6.25);
@@ -126,12 +129,44 @@ check "receipt PDF" "$(pdf "/api/loans/$L/payments/$P/receipt.pdf?dealership=$D"
 post $CJ "{\"amount\":\"10\",\"method\":\"cash\",\"effectiveDate\":\"$CONTRACT\"}" /api/loans/$L/payments; check "can't date a payment before the last one" "$(code)" "[400]"
 post $CJ '{"reason":"customer changed mind"}' /api/deals/$DL/unwind; check "no unwind once the loan has payments" "$(field error) $(code)" "loan_has_activity [409]"
 
+# --- collections: a call with a promise, kept by the next payment; that payment bounces and is returned ---
+post $CJ2 '{"activityType":"call_out"}' /api/loans/$L/activities; check "sales can't log calls" "$(code)" "[403]"
+post $CJ '{"activityType":"call_out","outcome":"promise"}' /api/loans/$L/activities; check "a promise needs amount and date" "$(code)" "[400]"
+post $CJ "{\"activityType\":\"call_out\",\"outcome\":\"promise\",\"promise\":{\"amount\":\"200\",\"date\":\"$CONTRACT\"}}" /api/loans/$L/activities
+check "a promise in the past refused" "$(code)" "[400]"
+post $CJ "{\"activityType\":\"call_out\",\"contacted\":\"borrower\",\"outcome\":\"promise\",\"note\":\"pays today\",\"promise\":{\"amount\":\"200\",\"date\":\"$TODAY\"}}" /api/loans/$L/activities
+check "call logged" "$(code)" "[200]"
+promise() { q "SELECT status FROM bhph.promise_to_pay WHERE loan_account_id = '$L'"; }
+check "promise open" "$(promise)" "open"
+get $CJ "/api/loans?status=past_due"; check "queue shows the promise and the contact" "$(grep -o '"promise":{[^}]*}' <<<"$R" | grep -o '"status":"[a-z_]*"') $(grep -c '"last_contact_at":"' <<<"$R")" '"status":"open" 1'
+get $CJ /api/loans/$L; check "loan shows the call" "$(grep -o '"activities":\[{[^]]*' <<<"$R" | grep -o '"note":"[^"]*"')" '"note":"pays today"'
+BEFORE=$(q "SELECT principal_balance||' '||interest_due||' '||fees_due||' '||days_past_due||' '||next_due_date FROM bhph.loan_account WHERE id = '$L'")
+SCHED=$(q "SELECT string_agg(installment_no||':'||amount_paid||':'||status, ',' ORDER BY installment_no) FROM bhph.payment_schedule WHERE loan_account_id = '$L'")
+post $CJ '{"amount":"200","method":"check","reference":"1043"}' /api/loans/$L/payments; P2=$(id)
+check "promise kept by the payment" "$(promise)" "kept"
+post $CJ '{"reason":"NSF"}' /api/loans/$L/payments/$P/reverse; check "an older payment can't be returned" "$(field error) $(code)" "not_latest_payment [409]"
+post $CJ2 '{"reason":"NSF"}' /api/loans/$L/payments/$P2/reverse; check "sales can't return payments" "$(code)" "[403]"
+post $CJ '{"reason":"NSF","nsfFee":"50"}' /api/loans/$L/payments/$P2/reverse; check "fee over the state cap refused" "$(code)" "[400]"
+post $CJ '{"reason":"NSF","nsfFee":"25"}' /api/loans/$L/payments/$P2/reverse; check "payment returned" "$(code)" "[200]"
+check "balances back, plus the fee" "$(q "SELECT principal_balance||' '||interest_due||' '||(fees_due - 25)||' '||days_past_due||' '||next_due_date FROM bhph.loan_account WHERE id = '$L'")" "$BEFORE"
+check "schedule back as it was" "$(q "SELECT string_agg(installment_no||':'||amount_paid||':'||status, ',' ORDER BY installment_no) FROM bhph.payment_schedule WHERE loan_account_id = '$L'")" "$SCHED"
+check "reversing entry mirrors the payment" "$(q "SELECT sum(l.debit)||' '||sum(l.credit)||' '||max(CASE WHEN l.posting_code = 'CASH' THEN l.credit END) FROM platform.accounting_line l JOIN platform.accounting_entry e ON e.id = l.entry_id WHERE e.source_id = '$P2' AND e.reverses_entry_id IS NOT NULL")" "200.00 200.00 200.00"
+check "fee posted to income" "$(q "SELECT sum(l.credit) FROM platform.accounting_line l JOIN platform.accounting_entry e ON e.id = l.entry_id WHERE e.source_id = '$L' AND l.posting_code = 'BHPH_FEE_INCOME' AND e.description LIKE 'Returned payment fee%'")" "25.00"
+check "payment marked returned" "$(q "SELECT reversal_reason FROM bhph.loan_payment WHERE id = '$P2' AND reversed_at IS NOT NULL")" "NSF"
+check "promise open again" "$(promise)" "open"
+check "ledger replays to the balance" "$(q "SELECT sum(principal_delta)||' '||sum(interest_delta)||' '||sum(fees_delta) FROM bhph.loan_ledger WHERE loan_account_id = '$L'")" "$(q "SELECT principal_balance||' '||interest_due||' '||fees_due FROM bhph.loan_account WHERE id = '$L'")"
+post $CJ '{"reason":"NSF"}' /api/loans/$L/payments/$P2/reverse; check "can't return it twice" "$(field error) $(code)" "already_reversed [409]"
+
 # --- payoff ---
 get $CJ /api/loans/$L; PAYOFF=$(grep -o '"payoff":{[^}]*}' <<<"$R" | grep -o '"total":"[0-9.]*"' | grep -o '[0-9.]*')
-check "payoff today = principal (interest already to today)" "$PAYOFF" "$(q "SELECT principal_balance FROM bhph.loan_account WHERE id = '$L'")"
+check "payoff today = principal + fees (interest already to today)" "$PAYOFF" "$(q "SELECT principal_balance + fees_due FROM bhph.loan_account WHERE id = '$L'")"
 post $CJ "{\"amount\":\"$PAYOFF\",\"method\":\"cash\"}" /api/loans/$L/payments; check "paid off" "$(field paidOff) $(code)" "true [200]"
 check "loan closed, schedule done" "$(q "SELECT status||' '||principal_balance||' '||(SELECT count(*) FROM bhph.payment_schedule WHERE loan_account_id = '$L' AND status <> 'paid') FROM bhph.loan_account WHERE id = '$L'")" "paid_off 0.00 0"
 check "ledger replays to the balance" "$(q "SELECT sum(principal_delta)||' '||sum(interest_delta)||' '||sum(fees_delta) FROM bhph.loan_ledger WHERE loan_account_id = '$L'")" "0.00 0.00 0.00"
 post $CJ '{"amount":"5","method":"cash"}' /api/loans/$L/payments; check "no payments on a closed loan" "$(code)" "[409]"
+P3=$(q "SELECT id FROM bhph.loan_payment WHERE loan_account_id = '$L' AND reversed_at IS NULL ORDER BY received_at DESC LIMIT 1")
+post $CJ '{"reason":"stop payment"}' /api/loans/$L/payments/$P3/reverse; check "returned payoff reopens the loan" "$(code) $(q "SELECT status||' '||(closed_at IS NULL) FROM bhph.loan_account WHERE id = '$L'")" "[200] active true"
+check "schedule open again" "$(q "SELECT count(*) > 70 FROM bhph.payment_schedule WHERE loan_account_id = '$L' AND status <> 'paid'")" "t"
+check "ledger still replays" "$(q "SELECT sum(principal_delta)||' '||sum(interest_delta)||' '||sum(fees_delta) FROM bhph.loan_ledger WHERE loan_account_id = '$L'")" "$(q "SELECT principal_balance||' '||interest_due||' '||fees_due FROM bhph.loan_account WHERE id = '$L'")"
 
 echo; [ $fails = 0 ] && echo "all checks passed" || { echo "$fails failed"; exit 1; }

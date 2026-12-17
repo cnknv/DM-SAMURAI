@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- One BHPH loan: what's owed and the payoff today, taking a payment (with its receipt), the schedule and the history. -->
+<!-- One BHPH loan: what's owed and the payoff today, taking a payment (with its receipt), collections (calls, promises,
+     returned payments), the schedule and the history. -->
 <script setup lang="ts">
 import { computed, reactive, ref, useTemplateRef, watch } from 'vue';
 import { useRoute } from 'vue-router';
@@ -15,11 +16,13 @@ import DsSelect from '../../components/ds/DsSelect.vue';
 import DsTable from '../../components/ds/DsTable.vue';
 import DsTabs from '../../components/ds/DsTabs.vue';
 import PdfPreview from '../../components/PdfPreview.vue';
-import { formatDate, formatMoney } from '../../format';
+import { formatDate, formatMoment, formatMoney } from '../../format';
 import AppShell from '../../layouts/AppShell.vue';
 import { dealershipId, myRoles } from '../../session';
 import { vehicleName } from '../inventory/inventory';
-import { dpdTone, FREQUENCY, LEDGER_TYPES, LOAN_PAYMENT_METHODS, LOAN_STATUS, SCHEDULE_STATUS, scheduleTone } from './loan';
+import {
+  ACTIVITY_TYPES, CONTACTED, dpdTone, FREQUENCY, LEDGER_TYPES, LOAN_PAYMENT_METHODS, LOAN_STATUS, OUTCOMES, PROMISE_STATUS, promiseTone, SCHEDULE_STATUS, scheduleTone,
+} from './loan';
 
 interface Detail {
   loan: {
@@ -34,8 +37,11 @@ interface Detail {
   payments: { id: string; receipt_number: string; effective_date: string; amount: string; method: string; processor_ref: string | null; reversed_at: string | null; received_by: string | null; [k: string]: unknown }[];
   ledger: { id: string; txn_type: string; effective_date: string; principal_delta: string; interest_delta: string; fees_delta: string;
     principal_balance_after: string; fees_due_after: string; memo: string | null; [k: string]: unknown }[];
+  activities: { id: string; activity_type: string; contacted: string | null; outcome: string | null; note: string | null; occurred_at: string;
+    promised_amount: string | null; promised_date: string | null; promise_status: string | null; collector: string | null; [k: string]: unknown }[];
   payoff: { date: string; principal: string; interest: string; fees: string; total: string } | null;
   canTakePayment: boolean;
+  canCollect: boolean;
 }
 
 const DESK = ['owner', 'manager', 'office', 'sales', 'f_and_i'];
@@ -72,6 +78,53 @@ const PAY_ERRORS: Record<string, string> = {
   not_allowed: "Your role can't take payments.",
 };
 
+const log = reactive({ activityType: 'call_out', contacted: 'borrower', outcome: 'no_answer', note: '', amount: '', date: '', busy: false, error: '' });
+const logErrors = ref<Record<string, string>>({});
+async function logActivity() {
+  log.busy = true;
+  log.error = '';
+  logErrors.value = {};
+  try {
+    await api(`/api/loans/${String(route.params.id)}/activities`, {
+      dealershipId: dealershipId.value,
+      body: {
+        activityType: log.activityType, contacted: log.contacted || null, outcome: log.outcome || null, note: log.note || undefined,
+        ...(log.outcome === 'promise' && { promise: { amount: log.amount, date: log.date } }),
+      },
+    });
+    Object.assign(log, { note: '', amount: '', date: '' });
+    await load();
+  } catch (err) {
+    if (err instanceof ApiError && err.code === 'invalid_input') logErrors.value = Object.fromEntries(err.issues.map((i: Issue) => [i.path, i.message]));
+    else log.error = "Couldn't save it. Try again.";
+  } finally {
+    log.busy = false;
+  }
+}
+
+// only the newest payment can be returned (the API says why if not)
+const returnable = computed(() => detail.value?.payments.find((p) => !p.reversed_at)?.id ?? null);
+const ret = reactive({ paymentId: '', reason: 'NSF', fee: '', busy: false, error: '' });
+const RETURN_ERRORS: Record<string, string> = {
+  not_latest_payment: 'Only the newest payment can be returned.', already_reversed: 'That payment was already returned.', loan_not_active: 'This loan is closed.',
+};
+async function returnPayment() {
+  ret.busy = true;
+  ret.error = '';
+  try {
+    await api(`/api/loans/${String(route.params.id)}/payments/${ret.paymentId}/reverse`, {
+      dealershipId: dealershipId.value, body: { reason: ret.reason, nsfFee: ret.fee || undefined },
+    });
+    ret.paymentId = '';
+    await load();
+  } catch (err) {
+    ret.error = err instanceof ApiError && err.code === 'invalid_input' ? `Check the fee: ${err.issues[0]?.message ?? 'not valid'}.`
+      : (err instanceof ApiError && RETURN_ERRORS[err.code]) || "The payment wasn't returned. Try again.";
+  } finally {
+    ret.busy = false;
+  }
+}
+
 async function takePayment() {
   pay.busy = true;
   pay.error = '';
@@ -105,6 +158,8 @@ const scheduleCols = [{ key: 'installment_no', label: '#' }, { key: 'due_date', 
   { key: 'amount_paid', label: 'Paid', align: 'end' as const }, { key: 'status', label: 'Status' }, { key: 'late_fee_charged', label: 'Late fee', align: 'end' as const }];
 const paymentCols = [{ key: 'receipt_number', label: 'Receipt' }, { key: 'effective_date', label: 'Date' }, { key: 'amount', label: 'Amount', align: 'end' as const },
   { key: 'method', label: 'Paid by' }, { key: 'received_by', label: 'Taken by' }, { key: 'print', label: '' }];
+const activityCols = [{ key: 'occurred_at', label: 'When' }, { key: 'activity_type', label: 'What' }, { key: 'outcome', label: 'Outcome' },
+  { key: 'promise', label: 'Promise' }, { key: 'note', label: 'Note' }, { key: 'collector', label: 'By' }];
 const ledgerCols = [{ key: 'effective_date', label: 'Date' }, { key: 'txn_type', label: 'What' }, { key: 'principal_delta', label: 'Principal', align: 'end' as const },
   { key: 'interest_delta', label: 'Interest', align: 'end' as const }, { key: 'fees_delta', label: 'Fees', align: 'end' as const },
   { key: 'principal_balance_after', label: 'Balance', align: 'end' as const }, { key: 'memo', label: 'Note' }];
@@ -150,6 +205,36 @@ const signed = (v: string) => (v === '0.00' ? '' : v.startsWith('-') ? `− ${fo
             </form>
           </DsCard>
 
+          <DsCard v-if="detail.canCollect" title="Collections">
+            <div class="vstack gap-4">
+              <form v-if="detail.loan.status === 'active'" class="vstack gap-3" @submit.prevent="logActivity">
+                <div class="grid gap-4 md:grid-cols-3">
+                  <DsSelect v-model="log.activityType" label="What" :options="ACTIVITY_TYPES" />
+                  <DsSelect v-model="log.contacted" label="Reached" :options="CONTACTED" />
+                  <DsSelect v-model="log.outcome" label="Outcome" :options="OUTCOMES" />
+                </div>
+                <div v-if="log.outcome === 'promise'" class="grid gap-4 md:grid-cols-3">
+                  <DsMoney v-model="log.amount" label="Promised amount" :error="logErrors['promise.amount'] ?? logErrors.promise" required />
+                  <DsDate v-model="log.date" label="Will pay by" :min="today" :error="logErrors['promise.date']" required />
+                </div>
+                <DsInput v-model="log.note" label="Note" :maxlength="1000" :rows="2" />
+                <DsAlert v-if="log.error">{{ log.error }}</DsAlert>
+                <div><DsButton type="submit" variant="outline" :loading="log.busy">Save</DsButton></div>
+              </form>
+              <DsTable :columns="activityCols" :rows="detail.activities" row-key="id" empty="No calls or notes yet.">
+                <template #cell-occurred_at="{ row }"><span class="text-nowrap">{{ formatMoment(row.occurred_at) }}</span></template>
+                <template #cell-activity_type="{ row }">{{ ACTIVITY_TYPES[row.activity_type] ?? row.activity_type }}<span v-if="row.contacted && row.contacted !== 'borrower'" class="fg-3"> · {{ CONTACTED[row.contacted] }}</span></template>
+                <template #cell-outcome="{ row }">{{ row.outcome ? OUTCOMES[row.outcome] ?? row.outcome : '' }}</template>
+                <template #cell-promise="{ row }">
+                  <span v-if="row.promise_status" class="text-nowrap">
+                    {{ formatMoney(row.promised_amount) }} by {{ formatDate(row.promised_date) }}
+                    <DsBadge v-bind="promiseTone(row.promise_status)" class="ms-1">{{ PROMISE_STATUS[row.promise_status] }}</DsBadge>
+                  </span>
+                </template>
+              </DsTable>
+            </div>
+          </DsCard>
+
           <DsCard>
             <DsTabs v-model="tab" :tabs="TABS" label="Loan details">
               <DsTable v-if="tab === 'payments'" :columns="paymentCols" :rows="detail.payments" row-key="id" empty="No payments yet.">
@@ -157,8 +242,25 @@ const signed = (v: string) => (v === '0.00' ? '' : v.startsWith('-') ? `− ${fo
                 <template #cell-effective_date="{ row }">{{ formatDate(row.effective_date) }}</template>
                 <template #cell-amount="{ row }">{{ formatMoney(row.amount) }}</template>
                 <template #cell-method="{ row }">{{ LOAN_PAYMENT_METHODS[row.method as keyof typeof LOAN_PAYMENT_METHODS] ?? row.method }}<span v-if="row.processor_ref" class="fg-3"> #{{ row.processor_ref }}</span></template>
-                <template #cell-print="{ row }"><DsButton variant="text" size="sm" icon="print" @click="pdf?.open(receiptUrl(row.id), `Receipt ${row.receipt_number}`)">Receipt</DsButton></template>
+                <template #cell-print="{ row }">
+                  <div class="d-flex justify-content-end gap-1">
+                    <DsButton variant="text" size="sm" icon="print" @click="pdf?.open(receiptUrl(row.id), `Receipt ${row.receipt_number}`)">Receipt</DsButton>
+                    <DsButton v-if="detail.canCollect && row.id === returnable" variant="text" size="sm" theme="danger" @click="Object.assign(ret, { paymentId: row.id, error: '' })">Returned</DsButton>
+                  </div>
+                </template>
               </DsTable>
+              <form v-if="tab === 'payments' && ret.paymentId" class="vstack gap-3 border-top pt-3 mt-3" @submit.prevent="returnPayment">
+                <p class="mb-0">The payment comes off the loan, its entry is reversed, and the customer owes it again.</p>
+                <div class="grid gap-4 md:grid-cols-3">
+                  <DsInput v-model="ret.reason" label="Why it came back" placeholder="NSF, stop payment, chargeback…" :maxlength="200" required />
+                  <DsMoney v-model="ret.fee" label="Returned-payment fee" hint="Leave empty for none." />
+                </div>
+                <DsAlert v-if="ret.error">{{ ret.error }}</DsAlert>
+                <div class="d-flex gap-2">
+                  <DsButton type="submit" theme="danger" :loading="ret.busy">Return payment</DsButton>
+                  <DsButton variant="text" theme="secondary" @click="ret.paymentId = ''">Cancel</DsButton>
+                </div>
+              </form>
               <DsTable v-else-if="tab === 'schedule'" :columns="scheduleCols" :rows="detail.schedule" row-key="installment_no">
                 <template #cell-due_date="{ row }">{{ formatDate(row.due_date) }}</template>
                 <template #cell-amount_due="{ row }">{{ formatMoney(row.amount_due) }}</template>
