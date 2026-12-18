@@ -5,9 +5,13 @@
 // the customer owes is one append-only bhph.loan_ledger row (rule 5) plus a balanced accounting entry (rule 6), in the
 // same transaction. Late fees and days past due come from the worker's daily run (bhph.assess_loans).
 // Collections: call notes and promises to pay on a loan, and returning a payment that bounced (NSF).
+// Notices to the borrower (receipt after a payment, "send now"), their consent to texts, and the messages sent: shared/notify.ts.
 import { daysBetween } from '@dmsamurai/shared/dates';
 import { interestFor, splitPayment } from '@dmsamurai/shared/loan';
 import { Money, money, toCents } from '@dmsamurai/shared/money';
+import { TemplateError } from '@dmsamurai/shared/comm';
+import { LOAN_NOTICES, notifyLoan, type LoanNotice } from '@dmsamurai/shared/notify';
+import { settingsRow } from '@dmsamurai/shared/send';
 import type { DB } from '@dmsamurai/shared/db-types';
 import type { FastifyInstance } from 'fastify';
 import { sql, type Kysely } from 'kysely';
@@ -105,7 +109,7 @@ export function registerLoanRoutes(app: FastifyInstance) {
       requireRole(staff, VIEWERS);
       const k = kysely(db);
       const loan = await loadLoan(k, req.params.id);
-      const [schedule, payments, ledger, date, activities] = await Promise.all([
+      const [schedule, payments, ledger, date, activities, messages, consent, contacts] = await Promise.all([
         k.selectFrom('bhph.payment_schedule').select(['installment_no', 'due_date', 'amount_due', 'amount_paid', 'status', 'paid_at', 'late_fee_charged'])
           .where('loan_account_id', '=', loan.id).orderBy('installment_no').execute(),
         k.selectFrom('bhph.loan_payment as p').leftJoin('platform.app_user as u', 'u.id', 'p.received_by')
@@ -121,9 +125,19 @@ export function registerLoanRoutes(app: FastifyInstance) {
           .select(['a.id', 'a.activity_type', 'a.contacted', 'a.outcome', 'a.note', 'a.occurred_at', 'p.promised_amount', 'p.promised_date', 'p.status as promise_status',
             sql<string | null>`u.first_name || ' ' || u.last_name`.as('collector')])
           .where('a.loan_account_id', '=', loan.id).orderBy('a.occurred_at', 'desc').execute(),
+        k.selectFrom('comm.message').select(['id', 'channel', 'purpose', 'to_address', 'status', 'blocked_reason', 'error_message', 'subject', 'body',
+          'queued_at', 'scheduled_for', 'sent_at', 'sent_by'])
+          .where('related_type', '=', 'loan_account').where('related_id', '=', loan.id).orderBy('queued_at', 'desc').limit(50).execute(),
+        k.selectFrom('master.customer_consent').select(['granted', 'captured_at']).where('customer_id', '=', loan.borrower_id)
+          .where('consent_type', '=', 'sms_transactional').orderBy('captured_at', 'desc').executeTakeFirst(),
+        k.selectFrom('master.customer_contact_point').select('channel').where('customer_id', '=', loan.borrower_id)
+          .where('channel', 'in', ['mobile', 'email']).execute(),
       ]);
       return {
-        loan, schedule, payments, ledger, activities,
+        loan, schedule, payments, ledger, activities, messages,
+        // texts about the account: yes / no / never asked (null). Reminders and past-due texts need a yes.
+        textConsent: consent ? { granted: consent.granted, at: consent.captured_at } : null,
+        reachable: { sms: contacts.some((c) => c.channel === 'mobile'), email: contacts.some((c) => c.channel === 'email') },
         payoff: loan.status === 'active' ? payoffOn(loan, date) : null,
         canTakePayment: has(staff, TAKERS) && loan.status === 'active',
         canCollect: has(staff, TAKERS), // log calls, return a bounced payment
@@ -234,7 +248,63 @@ export function registerLoanRoutes(app: FastifyInstance) {
       await settlePromises(k, locked.id, todayDate);
       await outbox(k, staff.dealershipId, 'loan.payment_received', 'loan_account', locked.id,
         { accountNumber: acct, receiptNumber: receipt, amount: input.amount, effectiveDate: eff, ...split, paidOff });
+      // the receipt (text and/or email): queued here, sent by the worker; it never stops the payment
+      if ((await settingsRow(k, staff.dealershipId)).payment_receipts) {
+        await sql`SAVEPOINT receipt`.execute(k);
+        try {
+          await notifyLoan(k, staff.dealershipId, locked.id, 'payment_receipt', { sentBy: null, payment: { amount: input.amount, date: eff, receiptNumber: receipt } });
+          await sql`RELEASE SAVEPOINT receipt`.execute(k);
+        } catch (err) {
+          await sql`ROLLBACK TO SAVEPOINT receipt`.execute(k);
+          req.log.warn({ err: (err as Error).message }, 'payment receipt not queued');
+        }
+      }
       return { id: payment.id, receiptNumber: receipt, split, balance: after, paidOff };
+    });
+  });
+
+  // the borrower's yes or no to texts about their account (prior express consent, needed for reminders and past-due texts)
+  app.post<{ Params: { id: string } }>('/api/loans/:id/text-consent', async (req, reply) => {
+    if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
+    const parsed = z.object({ granted: z.boolean() }).safeParse(req.body);
+    if (!parsed.success) return badInput(reply, parsed.error);
+    return inDealership(req, async (db, staff) => {
+      requireRole(staff, TAKERS);
+      const k = kysely(db);
+      const loan = await k.selectFrom('bhph.loan_account').select('borrower_id').where('id', '=', req.params.id).executeTakeFirst();
+      if (!loan) throw new HttpError(404, 'not_found');
+      await k.insertInto('master.customer_consent').values({
+        customer_id: loan.borrower_id, consent_type: 'sms_transactional', granted: parsed.data.granted, captured_via: `staff:${staff.appUserId}`,
+      }).execute();
+      return { ok: true };
+    });
+  });
+
+  // "send now": a reminder, past-due notice or the last receipt, by a staff member (quiet hours and consent still apply)
+  app.post<{ Params: { id: string } }>('/api/loans/:id/notify', async (req, reply) => {
+    if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
+    const parsed = z.object({ notice: z.enum(LOAN_NOTICES as [LoanNotice, ...LoanNotice[]]) }).safeParse(req.body);
+    if (!parsed.success) return badInput(reply, parsed.error);
+    return inDealership(req, async (db, staff) => {
+      requireRole(staff, TAKERS);
+      const k = kysely(db);
+      const loan = await k.selectFrom('bhph.loan_account').select('id').where('id', '=', req.params.id).executeTakeFirst();
+      if (!loan) throw new HttpError(404, 'not_found');
+      let payment;
+      if (parsed.data.notice === 'payment_receipt') {
+        const p = await k.selectFrom('bhph.loan_payment').select(['amount', 'effective_date', 'receipt_number']).where('loan_account_id', '=', loan.id)
+          .where('reversed_at', 'is', null).orderBy('received_at', 'desc').executeTakeFirst();
+        if (!p) throw new HttpError(409, 'no_payment');
+        payment = { amount: p.amount, date: p.effective_date, receiptNumber: p.receipt_number };
+      }
+      try {
+        const sent = await notifyLoan(k, staff.dealershipId, loan.id, parsed.data.notice, { sentBy: staff.appUserId, payment });
+        if (!sent.length) throw new HttpError(409, 'no_contact');
+        return { sent: sent.map((x) => ({ channel: x.channel, status: x.outcome.status, blockedReason: x.outcome.blockedReason, scheduledFor: x.outcome.scheduledFor })) };
+      } catch (err) {
+        if (err instanceof TemplateError) return reply.code(409).send({ error: 'template_incomplete', message: err.message });
+        throw err;
+      }
     });
   });
 

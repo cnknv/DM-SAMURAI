@@ -37,6 +37,7 @@ interface Data {
     enabled: boolean; twilio: ({ accountSid: string; messagingServiceSid: string | null; tokenHint: string } & Status) | null;
     serverDefault: boolean; senders: Sender[]; defaultSenderId: string | null;
   };
+  notifications: { paymentReceipts: boolean; reminderDays: number; pastDueDays: number[]; quietStart: string; quietEnd: string; rooftopPhone: boolean };
 }
 interface TestResult { ok: boolean; error: string | null; warnings: string[]; usingServerDefault: boolean; accountName: string | null }
 
@@ -52,9 +53,30 @@ async function load() {
     data.value = await api<Data>('/api/admin/integrations', { dealershipId: dealershipId.value });
     fillEmail();
     fillSms();
+    Object.assign(notif, { ...data.value.notifications, reminderDays: String(data.value.notifications.reminderDays), error: '', saved: false });
   } catch (err) {
     loadError.value = err instanceof ApiError && err.code === 'two_factor_required'
       ? 'Turn on two-factor sign-in first (account menu → Two-factor sign-in).' : "Couldn't load the integrations.";
+  }
+}
+
+// loan notices that go out on their own (the worker's hourly loan run, and a receipt with each payment)
+const REMINDER_DAYS = { 0: 'Off', 1: '1 day before', 2: '2 days before', 3: '3 days before', 5: '5 days before', 7: '7 days before' };
+const PAST_DUE_CHOICES = [1, 3, 5, 7, 10, 15, 20, 30, 45, 60];
+const notif = reactive({ paymentReceipts: true, reminderDays: '2', pastDueDays: [] as number[], quietStart: '', quietEnd: '', busy: false, error: '', saved: false });
+const togglePastDue = (d: number, on: boolean) => {
+  notif.pastDueDays = on ? [...notif.pastDueDays, d].sort((a, b) => a - b) : notif.pastDueDays.filter((x) => x !== d);
+};
+async function saveNotifications() {
+  Object.assign(notif, { busy: true, error: '', saved: false });
+  try {
+    await api('/api/admin/integrations/notifications', { dealershipId: dealershipId.value,
+      body: { paymentReceipts: notif.paymentReceipts, reminderDays: Number(notif.reminderDays), pastDueDays: notif.pastDueDays } });
+    notif.saved = true;
+  } catch {
+    notif.error = "Couldn't save. Try again.";
+  } finally {
+    notif.busy = false;
   }
 }
 
@@ -377,6 +399,34 @@ watch(dealershipId, () => { email.result = null; sms.result = null; sender.open 
           </div>
         </DsCard>
       </template>
+
+      <!-- ================= customer notifications ================= -->
+      <DsCard v-if="data">
+        <form class="vstack gap-4" @submit.prevent="saveNotifications">
+          <h2 class="h4 mb-0 d-flex align-items-center gap-2"><DsIcon name="loans" />Loan notifications</h2>
+          <p class="small fg-3 mb-0">
+            Sent to buy-here-pay-here customers by text (to their mobile number) and email, whichever they have. Reminders and past-due
+            notices go out with the hourly loan run, never during quiet hours ({{ notif.quietStart }}–{{ notif.quietEnd }}), and texts only
+            to customers who agreed on the loan page. Every message, sent or not, shows on its loan under Texts and emails.
+          </p>
+          <DsAlert v-if="!data.notifications.rooftopPhone" theme="warning" class="mb-0">
+            The messages tell customers to call the rooftop, but it has no phone number, so they can't be sent.
+            Add it under <RouterLink :to="{ name: 'rooftop' }">Rooftop</RouterLink>.
+          </DsAlert>
+          <DsCheckbox v-model="notif.paymentReceipts" label="Send a receipt when a payment is taken" />
+          <div style="max-width: 260px"><DsSelect v-model="notif.reminderDays" label="Payment reminder" :options="REMINDER_DAYS" /></div>
+          <fieldset>
+            <legend class="form-label">Past-due notice, on these days past due</legend>
+            <div class="d-flex flex-wrap gap-4">
+              <DsCheckbox v-for="d in PAST_DUE_CHOICES" :key="d" :model-value="notif.pastDueDays.includes(d)" :label="`${d}`"
+                @update:model-value="togglePastDue(d, $event)" />
+            </div>
+          </fieldset>
+          <DsAlert v-if="notif.error" class="mb-0">{{ notif.error }}</DsAlert>
+          <DsAlert v-if="notif.saved" theme="success" class="mb-0">Saved.</DsAlert>
+          <div><DsButton type="submit" :loading="notif.busy">Save notifications</DsButton></div>
+        </form>
+      </DsCard>
 
       <!-- ================= Facebook ================= -->
       <FacebookFeedCard />

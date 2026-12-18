@@ -38,3 +38,24 @@ export const OUTCOMES: Record<string, string> = {
 export const PROMISE_STATUS: Record<string, string> = { open: 'Promised', kept: 'Kept', partially_kept: 'Part kept', broken: 'Broken' };
 const PROMISE_TONES: Record<string, Tone> = { open: 'info', kept: 'success', partially_kept: 'warning', broken: 'danger' };
 export const promiseTone = (status: string) => toneBadge(PROMISE_TONES[status] ?? 'neutral');
+
+// texts and emails to the borrower (shared/notify.ts)
+export const NOTICES: Record<string, string> = { payment_reminder: 'Payment reminder', past_due_notice: 'Past-due notice', payment_receipt: 'Receipt' };
+export const MESSAGE_STATUS: Record<string, string> = {
+  queued: 'Waiting to send', scheduled: 'Scheduled', sending: 'Sending', sent: 'Sent', delivered: 'Delivered', undelivered: 'Not delivered',
+  failed: 'Failed', bounced: 'Bounced', dropped: 'Dropped', opened: 'Opened', clicked: 'Clicked', spam_report: 'Marked spam', blocked: 'Not sent', canceled: 'Canceled',
+};
+const MESSAGE_TONES: Record<string, Tone> = {
+  sent: 'success', delivered: 'success', opened: 'success', clicked: 'success', queued: 'info', scheduled: 'info', sending: 'info',
+  blocked: 'warning', failed: 'danger', undelivered: 'danger', bounced: 'danger', dropped: 'danger', spam_report: 'danger',
+};
+export const messageTone = (status: string) => toneBadge(MESSAGE_TONES[status] ?? 'neutral');
+/** why comm.send() didn't send it, in words, with where to fix it */
+export const BLOCK_REASONS: Record<string, string> = {
+  not_configured: "Texts or email aren't set up for this rooftop (Rooftop → Integrations).",
+  suppressed: 'They opted out (replied STOP or unsubscribed).',
+  no_consent: "They haven't agreed to texts about their account.",
+  no_relationship: 'Not a customer of this rooftop.',
+  a2p_not_approved: 'Automatic texts need an approved A2P campaign on the sending number (Rooftop → Integrations).',
+  frequency_cap: 'The weekly limit of collection texts to this number is reached.',
+};

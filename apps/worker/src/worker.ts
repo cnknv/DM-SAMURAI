@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The worker: sends the messages comm.send() queued (Twilio, SendGrid or SMTP), and runs the BHPH loan run
-// (late fees, days past due: bhph.assess_loans) every hour; the run is safe to repeat, so a restart never double-charges.
+// (late fees, days past due: bhph.assess_loans, then the day's payment reminders and past-due notices) every hour; the run is safe to repeat, so a restart never double-charges.
 // It connects as the app role and works one dealership at a time (SET LOCAL app.dealership_id), so
 // row-level security applies to it like to any request. Provider calls happen outside transactions.
 import { createLocalCipher } from '@dmsamurai/shared/crypto';
+import { kysely } from '@dmsamurai/shared/kysely';
+import { queueLoanNotices } from '@dmsamurai/shared/notify';
 import { sendSendgridEmail, sendTwilioSms, serverDefault, type SendResult } from '@dmsamurai/shared/providers';
 import nodemailer from 'nodemailer';
 import pg from 'pg';
+
+// calendar dates stay 'YYYY-MM-DD' strings (CLAUDE.md rule 2), as in the API
+pg.types.setTypeParser(pg.types.builtins.DATE, (v) => v);
 
 const cipher = createLocalCipher(); // refuse to start without a valid DS_MASTER_KEY
 
@@ -155,13 +160,17 @@ async function assessLoans() {
   const { rows } = await pool.query<{ id: string }>('SELECT bhph.dealerships_with_active_loans() AS id');
   for (const { id } of rows) {
     try {
-      const fees = await inDealership(id, async (db) => {
+      const { fees, notices } = await inDealership(id, async (db) => {
         // a promise to pay with nothing paid by its day is broken (payments mark them kept as they come in)
         await db.query(`UPDATE bhph.promise_to_pay SET status = 'broken' WHERE status = 'open'
           AND promised_date < (SELECT (now() AT TIME ZONE timezone)::date FROM platform.dealership WHERE id = platform.current_dealership_id())`);
-        return (await db.query<{ n: number }>('SELECT bhph.assess_loans() AS n')).rows[0]!.n;
+        const fees = (await db.query<{ n: number }>('SELECT bhph.assess_loans() AS n')).rows[0]!.n;
+        // reminders and past-due notices go through comm.send() like everything else; this loop sends them seconds later
+        return { fees, notices: await queueLoanNotices(kysely(db), id) };
       });
       if (fees) console.log(`loans: dealership ${id}: ${fees} late fee(s) charged`);
+      if (notices.queued) console.log(`loans: dealership ${id}: ${notices.queued} notice(s) queued`);
+      for (const e of notices.errors) console.error(`loans: dealership ${id}: notice not sent: ${e}`);
     } catch (err) {
       console.error(`loans: dealership ${id}: ${(err as Error).message}`);
     }

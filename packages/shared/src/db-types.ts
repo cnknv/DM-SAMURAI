@@ -365,6 +365,9 @@ export interface CommSettings {
   default_sms_sender_id: string | null;
   email_enabled: Generated<boolean>;
   email_provider: Generated<string>;
+  past_due_notice_days: Generated<number[]>;
+  payment_receipts: Generated<boolean>;
+  payment_reminder_days: Generated<number>;
   quiet_hours_end: Generated<string>;
   quiet_hours_start: Generated<string>;
   sms_enabled: Generated<boolean>;

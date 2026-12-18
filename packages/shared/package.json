@@ -7,6 +7,7 @@
   "exports": {
     "./crypto": "./dist/crypto.js",
     "./money": "./dist/money.js",
+    "./csv": "./dist/csv.js",
     "./phone": "./dist/phone.js",
     "./dates": "./dist/dates.js",
     "./deal": "./dist/deal.js",
@@ -16,6 +17,9 @@
     "./db-types": "./dist/db-types.js",
     "./providers": "./dist/providers.js",
     "./comm": "./dist/comm.js",
+    "./send": "./dist/send.js",
+    "./notify": "./dist/notify.js",
+    "./kysely": "./dist/kysely.js",
     "./vehicle-feed": "./dist/vehicle-feed.js"
   },
   "files": [

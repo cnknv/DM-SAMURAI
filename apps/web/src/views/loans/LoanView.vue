@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- One BHPH loan: what's owed and the payoff today, taking a payment (with its receipt), collections (calls, promises,
-     returned payments), the schedule and the history. -->
+     returned payments), texts and emails to the borrower (consent, send now, what was sent), the schedule and the history. -->
 <script setup lang="ts">
 import { computed, reactive, ref, useTemplateRef, watch } from 'vue';
 import { useRoute } from 'vue-router';
@@ -21,7 +21,8 @@ import AppShell from '../../layouts/AppShell.vue';
 import { dealershipId, myRoles } from '../../session';
 import { vehicleName } from '../inventory/inventory';
 import {
-  ACTIVITY_TYPES, CONTACTED, dpdTone, FREQUENCY, LEDGER_TYPES, LOAN_PAYMENT_METHODS, LOAN_STATUS, OUTCOMES, PROMISE_STATUS, promiseTone, SCHEDULE_STATUS, scheduleTone,
+  ACTIVITY_TYPES, BLOCK_REASONS, CONTACTED, dpdTone, FREQUENCY, LEDGER_TYPES, LOAN_PAYMENT_METHODS, LOAN_STATUS, MESSAGE_STATUS, messageTone, NOTICES,
+  OUTCOMES, PROMISE_STATUS, promiseTone, SCHEDULE_STATUS, scheduleTone,
 } from './loan';
 
 interface Detail {
@@ -40,6 +41,10 @@ interface Detail {
   activities: { id: string; activity_type: string; contacted: string | null; outcome: string | null; note: string | null; occurred_at: string;
     promised_amount: string | null; promised_date: string | null; promise_status: string | null; collector: string | null; [k: string]: unknown }[];
   payoff: { date: string; principal: string; interest: string; fees: string; total: string } | null;
+  messages: { id: string; channel: 'sms' | 'email'; purpose: string; to_address: string; status: string; blocked_reason: string | null; error_message: string | null;
+    subject: string | null; body: string; queued_at: string; scheduled_for: string | null; sent_at: string | null; sent_by: string | null; [k: string]: unknown }[];
+  textConsent: { granted: boolean; at: string } | null;
+  reachable: { sms: boolean; email: boolean };
   canTakePayment: boolean;
   canCollect: boolean;
 }
@@ -153,6 +158,38 @@ async function takePayment() {
   }
 }
 
+// texts and emails: the borrower's consent, "send now", and what was sent
+const note = reactive({ busy: '', error: '', result: '' });
+const NOTIFY_ERRORS: Record<string, string> = {
+  no_contact: 'No mobile number or email on file for this customer. Add one on their customer page.',
+  no_payment: 'No payment to send a receipt for.',
+  template_incomplete: "The message is missing a value. Usually the rooftop's phone number: add it under Rooftop.",
+};
+async function setConsent(granted: boolean) {
+  note.error = '';
+  try {
+    await api(`/api/loans/${String(route.params.id)}/text-consent`, { dealershipId: dealershipId.value, body: { granted } });
+    await load();
+  } catch {
+    note.error = "Couldn't save that. Try again.";
+  }
+}
+async function sendNow(notice: string) {
+  Object.assign(note, { busy: notice, error: '', result: '' });
+  try {
+    const r = await api<{ sent: { channel: string; status: string; blockedReason: string | null }[] }>(
+      `/api/loans/${String(route.params.id)}/notify`, { dealershipId: dealershipId.value, body: { notice } });
+    note.result = r.sent.map((x) => `${x.channel === 'sms' ? 'Text' : 'Email'}: ${x.status === 'blocked' ? `not sent. ${BLOCK_REASONS[x.blockedReason ?? ''] ?? x.blockedReason}`
+      : x.status === 'scheduled' ? 'scheduled after quiet hours' : 'on its way'}`).join(' ');
+    await load();
+  } catch (err) {
+    note.error = (err instanceof ApiError && NOTIFY_ERRORS[err.code]) || "Couldn't send. Try again.";
+  } finally {
+    note.busy = '';
+  }
+}
+const messageCols = [{ key: 'queued_at', label: 'When' }, { key: 'purpose', label: 'What' }, { key: 'to_address', label: 'To' }, { key: 'status', label: 'Status' }];
+
 const TABS = { payments: 'Payments', schedule: 'Schedule', history: 'History' } as const;
 const scheduleCols = [{ key: 'installment_no', label: '#' }, { key: 'due_date', label: 'Due' }, { key: 'amount_due', label: 'Amount', align: 'end' as const },
   { key: 'amount_paid', label: 'Paid', align: 'end' as const }, { key: 'status', label: 'Status' }, { key: 'late_fee_charged', label: 'Late fee', align: 'end' as const }];
@@ -230,6 +267,46 @@ const signed = (v: string) => (v === '0.00' ? '' : v.startsWith('-') ? `− ${fo
                     {{ formatMoney(row.promised_amount) }} by {{ formatDate(row.promised_date) }}
                     <DsBadge v-bind="promiseTone(row.promise_status)" class="ms-1">{{ PROMISE_STATUS[row.promise_status] }}</DsBadge>
                   </span>
+                </template>
+              </DsTable>
+            </div>
+          </DsCard>
+
+          <DsCard v-if="detail.canCollect" title="Texts and emails">
+            <div class="vstack gap-4">
+              <div class="d-flex flex-wrap align-items-center gap-2">
+                <span>Texts about their account:</span>
+                <DsBadge v-bind="messageTone(detail.textConsent?.granted ? 'sent' : detail.textConsent ? 'failed' : 'blocked')">
+                  {{ detail.textConsent?.granted ? 'Agreed' : detail.textConsent ? 'Said no' : 'Not asked' }}
+                </DsBadge>
+                <span v-if="detail.textConsent" class="small fg-3">{{ formatMoment(detail.textConsent.at) }}</span>
+                <DsButton v-if="!detail.textConsent?.granted" variant="text" size="sm" @click="setConsent(true)">They agreed</DsButton>
+                <DsButton v-if="detail.textConsent?.granted !== false" variant="text" size="sm" theme="secondary" @click="setConsent(false)">They said no</DsButton>
+              </div>
+              <p class="small fg-3 mb-0">
+                Reminders and past-due texts need their yes (receipts and emails don't).
+                <template v-if="!detail.reachable.sms && !detail.reachable.email"> No mobile number or email on file: nothing can be sent.</template>
+                <template v-else-if="!detail.reachable.sms"> No mobile number on file: email only.</template>
+                <template v-else-if="!detail.reachable.email"> No email on file: texts only.</template>
+              </p>
+              <div class="d-flex flex-wrap gap-2">
+                <DsButton v-for="(label, k) in NOTICES" :key="k" variant="outline" size="sm" :loading="note.busy === k"
+                  :disabled="!!note.busy || (k === 'payment_receipt' && !detail.payments.length)" @click="sendNow(k)">Send {{ label.toLowerCase() }}</DsButton>
+              </div>
+              <DsAlert v-if="note.error" class="mb-0">{{ note.error }}</DsAlert>
+              <DsAlert v-if="note.result" theme="info" class="mb-0">{{ note.result }}</DsAlert>
+              <DsTable :columns="messageCols" :rows="detail.messages" row-key="id" empty="Nothing sent yet.">
+                <template #cell-queued_at="{ row }"><span class="text-nowrap">{{ formatMoment(row.sent_at ?? row.queued_at) }}</span></template>
+                <template #cell-purpose="{ row }">
+                  {{ row.channel === 'sms' ? 'Text' : 'Email' }}: {{ NOTICES[row.purpose] ?? row.purpose }}
+                  <span class="fg-3 small">{{ row.sent_by ? '(sent by staff)' : '(automatic)' }}</span>
+                  <details class="small"><summary class="fg-3">Message</summary><div v-if="row.subject" class="fw-semibold">{{ row.subject }}</div><div style="white-space: pre-line">{{ row.body }}</div></details>
+                </template>
+                <template #cell-status="{ row }">
+                  <DsBadge v-bind="messageTone(row.status)">{{ MESSAGE_STATUS[row.status] ?? row.status }}</DsBadge>
+                  <div v-if="row.status === 'blocked'" class="small fg-3">{{ BLOCK_REASONS[row.blocked_reason ?? ''] ?? row.blocked_reason }}</div>
+                  <div v-else-if="row.status === 'scheduled' && row.scheduled_for" class="small fg-3">After quiet hours: {{ formatMoment(row.scheduled_for) }}</div>
+                  <div v-else-if="row.error_message" class="small fg-3">{{ row.error_message }}</div>
                 </template>
               </DsTable>
             </div>

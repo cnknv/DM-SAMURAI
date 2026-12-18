@@ -4,15 +4,48 @@
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { api } from '../../api';
+import ImportCsvModal, { type ImportField } from '../../components/ImportCsvModal.vue';
 import DsAlert from '../../components/ds/DsAlert.vue';
 import DsBadge from '../../components/ds/DsBadge.vue';
 import DsButton from '../../components/ds/DsButton.vue';
 import DsSearch from '../../components/ds/DsSearch.vue';
 import DsTable from '../../components/ds/DsTable.vue';
 import { formatDate, formatMoment } from '../../format';
+import { toE164 } from '@dmsamurai/shared/phone';
+import { US_STATES } from '@dmsamurai/shared/us';
+import { choice, isEmail, isOneOf, isYesNo, neededWith, yesNo } from '../../importing';
 import AppShell from '../../layouts/AppShell.vue';
 import { dealershipId } from '../../session';
-import { LEAD_SOURCES, LEAD_STATUS, showPhone, type CustomerListRow } from './customer';
+import { LANGUAGES, LEAD_SOURCES, LEAD_STATUS, showPhone, type CustomerListRow } from './customer';
+
+// "Add many": a CSV of leads, each saved like the Add lead form
+const importOpen = ref(false);
+const IMPORT_FIELDS: ImportField[] = [
+  { key: 'firstName', label: 'First name', example: 'Maria', required: true },
+  { key: 'lastName', label: 'Last name', example: 'Lopez', required: true },
+  { key: 'phone', label: 'Phone', example: '512-555-0123', check: (v) => (!v || toE164(v) ? null : 'not a phone number') },
+  { key: 'email', label: 'Email', example: 'maria@example.com', check: isEmail },
+  { key: 'source', label: 'Source', example: 'Facebook', check: isOneOf(LEAD_SOURCES) },
+  { key: 'wantsFinancing', label: 'Wants financing', example: 'Yes', check: isYesNo },
+  { key: 'preferredLanguage', label: 'Language', example: 'English', check: isOneOf(LANGUAGES) },
+  { key: 'line1', label: 'Street address', example: '1408 E 6th St', check: neededWith(['city', 'state', 'postalCode'], 'an address') },
+  { key: 'city', label: 'City', example: 'Austin', check: neededWith(['line1', 'state', 'postalCode'], 'an address') },
+  { key: 'state', label: 'State', example: 'TX',
+    check: (v, r) => (v && !(v.toUpperCase() in US_STATES) ? 'a 2-letter state like TX' : neededWith(['line1', 'city', 'postalCode'], 'an address')(v, r)) },
+  { key: 'postalCode', label: 'ZIP', example: '78702',
+    check: (v, r) => (v && !/^\d{5}(-\d{4})?$/.test(v) ? 'a ZIP like 78702' : neededWith(['line1', 'city', 'state'], 'an address')(v, r)) },
+];
+const importLead = (r: Record<string, string>) => api('/api/leads', {
+  dealershipId: dealershipId.value!,
+  body: {
+    customer: {
+      firstName: r.firstName, lastName: r.lastName, phone: r.phone, email: r.email,
+      preferredLanguage: choice(r.preferredLanguage!, LANGUAGES, 'en'),
+      address: r.line1 || r.city || r.postalCode ? { line1: r.line1, city: r.city, state: r.state!.toUpperCase(), postalCode: r.postalCode } : null,
+    },
+    lead: { source: choice(r.source!, LEAD_SOURCES, 'other'), wantsFinancing: yesNo(r.wantsFinancing!) },
+  },
+});
 
 const route = useRoute();
 const router = useRouter();
@@ -68,7 +101,10 @@ const noun = computed(() => (leads.value ? 'leads' : 'customers'));
   <AppShell>
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-6">
       <h1 class="h2 mb-0">{{ leads ? 'Leads' : 'Customers' }}</h1>
-      <DsButton v-if="leads" icon="add" @click="router.push({ name: 'lead-add' })">Add lead</DsButton>
+      <div v-if="leads" class="d-flex flex-wrap gap-2">
+        <DsButton variant="outline" icon="upload" @click="importOpen = true">Add multiple</DsButton>
+        <DsButton icon="add" @click="router.push({ name: 'lead-add' })">Add lead</DsButton>
+      </div>
     </div>
     <div class="mb-4" style="max-width: 360px">
       <DsSearch v-model="search" :label="`Search ${noun}`" placeholder="Name, phone, email or customer #" />
@@ -87,5 +123,13 @@ const noun = computed(() => (leads.value ? 'leads' : 'customers'));
       <template #cell-created_at="{ row }">{{ formatDate(row.created_at.slice(0, 10)) }}</template>
     </DsTable>
     <p v-if="data && data.total > data.rows.length" class="small fg-3 mt-3">Showing the newest {{ data.rows.length }} of {{ data.total }}. Search to find others.</p>
+    <ImportCsvModal v-if="leads" v-model="importOpen" title="Add multiple leads" noun="leads" file-name="leads-template" :fields="IMPORT_FIELDS" :save="importLead" @done="load">
+      <ul class="ps-4 mb-0">
+        <li>Source: {{ Object.values(LEAD_SOURCES).join(', ') }}. Blank = Other.</li>
+        <li>Phone: any US format. Wants financing: Yes or No. Language: English or Spanish. Blank = English.</li>
+        <li>Address is optional; if you fill it in, give the street, city, state (TX) and ZIP.</li>
+        <li>Each row becomes a new lead assigned to you. People already in your list aren't matched: remove them from the file first.</li>
+      </ul>
+    </ImportCsvModal>
   </AppShell>
 </template>

@@ -4,6 +4,7 @@
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { api, ApiError } from '../../api';
+import ImportCsvModal, { type ImportField } from '../../components/ImportCsvModal.vue';
 import DsAlert from '../../components/ds/DsAlert.vue';
 import DsBadge from '../../components/ds/DsBadge.vue';
 import DsButton from '../../components/ds/DsButton.vue';
@@ -13,9 +14,45 @@ import DsSearch from '../../components/ds/DsSearch.vue';
 import DsSelect from '../../components/ds/DsSelect.vue';
 import DsTable from '../../components/ds/DsTable.vue';
 import { formatInt, formatMoney } from '../../format';
+import { amount, choice, isDate, isMoney, isOneOf, isoDate, isWhole, whole } from '../../importing';
 import AppShell from '../../layouts/AppShell.vue';
 import { dealershipId } from '../../session';
-import { photoUrl, STATUS_LABELS, toneBadge, vehicleName, type InventoryRow } from './inventory';
+import { photoUrl, SOURCE_LABELS, STATUS_LABELS, toneBadge, vehicleName, type InventoryRow } from './inventory';
+
+// "Add many": a CSV of cars, each saved like the Add vehicle form (a purchase entry in the books for each)
+const importOpen = ref(false);
+const IMPORT_SOURCES = Object.fromEntries(['auction', 'online_auction', 'wholesaler', 'street_purchase', 'dealer_trade', 'other'].map((k) => [k, SOURCE_LABELS[k]!]));
+const IMPORT_STATUS = { available: 'Available', in_recon: 'In recon', in_transit: 'In transit' };
+const IMPORT_PAID = { paid: 'Paid', unpaid: 'Owed' };
+const IMPORT_FIELDS: ImportField[] = [
+  { key: 'vin', label: 'VIN', example: '1HGCV1F34KA021775', required: true, unique: true,
+    check: (v) => (!v || /^[A-HJ-NPR-Z0-9]{17}$/i.test(v) ? null : '17 letters and digits, no I, O or Q') },
+  { key: 'modelYear', label: 'Year', example: '2019', required: true, check: isWhole(1950, new Date().getFullYear() + 2) },
+  { key: 'make', label: 'Make', example: 'Honda', required: true },
+  { key: 'model', label: 'Model', example: 'Accord', required: true },
+  { key: 'trim', label: 'Trim', example: 'Sport' },
+  { key: 'bodyStyle', label: 'Body style', example: 'Sedan' },
+  { key: 'exteriorColor', label: 'Color', example: 'Black' },
+  { key: 'odometer', label: 'Mileage', example: '58210', required: true, check: isWhole(0, 2_000_000) },
+  { key: 'stockNumber', label: 'Stock #', example: '', unique: true },
+  { key: 'purchaseDate', label: 'Purchase date', example: '2026-12-01', required: true, check: isDate },
+  { key: 'purchasePrice', label: 'Purchase price', example: '15800.00', required: true, check: isMoney },
+  { key: 'buyerFee', label: 'Buyer fee', example: '395.00', check: isMoney },
+  { key: 'listPrice', label: 'List price', example: '20995.00', check: isMoney },
+  { key: 'source', label: 'Bought from', example: 'Auction', check: isOneOf(IMPORT_SOURCES) },
+  { key: 'status', label: 'Status', example: 'Available', check: isOneOf(IMPORT_STATUS) },
+  { key: 'paidStatus', label: 'Paid', example: 'Paid', check: isOneOf(IMPORT_PAID) },
+  { key: 'lotLocation', label: 'Lot location', example: 'Row A' },
+];
+const importCar = (r: Record<string, string>) => api('/api/inventory', {
+  dealershipId: dealershipId.value!,
+  body: {
+    vin: r.vin, modelYear: whole(r.modelYear!), make: r.make, model: r.model, trim: r.trim, bodyStyle: r.bodyStyle, exteriorColor: r.exteriorColor,
+    odometer: whole(r.odometer!), stockNumber: r.stockNumber, purchaseDate: isoDate(r.purchaseDate!), purchasePrice: amount(r.purchasePrice!),
+    buyerFee: amount(r.buyerFee!) || '0', listPrice: amount(r.listPrice!) || null, lotLocation: r.lotLocation,
+    source: choice(r.source!, IMPORT_SOURCES, 'auction'), status: choice(r.status!, IMPORT_STATUS, 'available'), paidStatus: choice(r.paidStatus!, IMPORT_PAID, 'paid'),
+  },
+});
 
 interface Kpis { in_stock: string; over_60_days: string; in_transit: string; in_recon: string; stock_cost: string | null; avg_days: number | null; sold_30_days: string }
 interface Page { rows: InventoryRow[]; total: number; page: number; pageSize: number; showCost: boolean }
@@ -99,7 +136,10 @@ const daysSupply = computed(() => {
   <AppShell>
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-6">
       <h1 class="h2 mb-0">Inventory</h1>
-      <DsButton v-if="data?.showCost" icon="add" @click="router.push({ name: 'inventory-add' })">Add vehicle</DsButton>
+      <div v-if="data?.showCost" class="d-flex flex-wrap gap-2">
+        <DsButton variant="outline" icon="upload" @click="importOpen = true">Add multiple</DsButton>
+        <DsButton icon="add" @click="router.push({ name: 'inventory-add' })">Add vehicle</DsButton>
+      </div>
     </div>
 
     <div class="row g-4 mb-6">
@@ -176,6 +216,15 @@ const daysSupply = computed(() => {
       <DsButton variant="outline" theme="secondary" size="sm" :disabled="page <= 1" @click="setQuery({ page: String(page - 1) })">Previous</DsButton>
       <DsButton variant="outline" theme="secondary" size="sm" :disabled="page >= lastPage" @click="setQuery({ page: String(page + 1) })">Next</DsButton>
     </div>
+    <ImportCsvModal v-model="importOpen" title="Add multiple vehicles" noun="vehicles" file-name="vehicles-template" :fields="IMPORT_FIELDS" :save="importCar" @done="load">
+      <ul class="ps-4 mb-0">
+        <li>Dates: 2026-12-01 or 12/1/2026. Money: plain numbers; $ and commas are fine.</li>
+        <li>Stock #: leave it blank to number the car automatically.</li>
+        <li>Bought from: {{ Object.values(IMPORT_SOURCES).join(', ') }}. Blank = Auction.</li>
+        <li>Status: Available, In recon or In transit. Blank = Available. Paid: Paid or Owed. Blank = Paid. Floorplanned cars: add them one at a time.</li>
+        <li>Each car is added to your books as a purchase, the same as the Add vehicle form.</li>
+      </ul>
+    </ImportCsvModal>
   </AppShell>
 </template>
 

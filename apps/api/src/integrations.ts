@@ -119,17 +119,21 @@ async function emailSenderRow(k: Kysely<DB>) {
   return k.selectFrom('comm.sender_identity').selectAll().where('channel', '=', 'email').orderBy('created_at').executeTakeFirst();
 }
 
+// the days past due a notice may go out on (the migration's CHECK allows these)
+const PAST_DUE_DAYS = [1, 2, 3, 4, 5, 6, 7, 10, 14, 15, 20, 21, 30, 45, 60, 90];
+
 export function registerIntegrationRoutes(app: FastifyInstance) {
   app.get('/api/admin/integrations', (req) =>
     inDealership(req, async (db, staff) => {
       requireOwner(staff);
       const k = kysely(db);
       const settings = await settingsRow(k, staff.dealershipId);
-      const [smtp, sendgrid, twilio, from, senders] = await Promise.all([
+      const [smtp, sendgrid, twilio, from, senders, rooftop] = await Promise.all([
         loadSaved<SmtpConfig>(k, 'smtp'), loadSaved<object>(k, 'sendgrid'), loadSaved<TwilioConfig>(k, 'twilio'), emailSenderRow(k),
         k.selectFrom('comm.sender_identity')
           .select(['id', 'label', 'phone_e164', 'twilio_phone_sid', 'a2p_brand_status', 'a2p_campaign_status', 'a2p_use_case', 'is_active'])
           .where('channel', '=', 'sms').orderBy('created_at').execute(),
+        k.selectFrom('platform.dealership').select('phone').where('id', '=', staff.dealershipId).executeTakeFirstOrThrow(),
       ]);
       return {
         email: {
@@ -144,6 +148,11 @@ export function registerIntegrationRoutes(app: FastifyInstance) {
           twilio: twilio ? { ...twilio.config, tokenHint: hint(twilio.secret), ...status(twilio) } : null,
           serverDefault: !!serverDefault('twilio'),
           senders, defaultSenderId: settings.default_sms_sender_id,
+        },
+        notifications: {
+          paymentReceipts: settings.payment_receipts, reminderDays: settings.payment_reminder_days, pastDueDays: settings.past_due_notice_days,
+          quietStart: settings.quiet_hours_start.slice(0, 5), quietEnd: settings.quiet_hours_end.slice(0, 5),
+          rooftopPhone: !!rooftop.phone, // the loan messages give it: without it they can't be written
         },
       };
     }));
@@ -203,6 +212,28 @@ export function registerIntegrationRoutes(app: FastifyInstance) {
       await settingsRow(k, staff.dealershipId);
       await k.updateTable('comm.settings').set({ sms_enabled: v.enabled, updated_at: sql`now()` })
         .where('dealership_id', '=', staff.dealershipId).execute();
+      return { ok: true };
+    });
+  });
+
+  // which loan notices go out on their own (receipts, reminders before the due date, past-due notices)
+  app.post('/api/admin/integrations/notifications', async (req, reply) => {
+    const parsed = z.object({
+      paymentReceipts: z.boolean(),
+      reminderDays: z.number().int().min(0).max(14),
+      pastDueDays: z.array(z.number().int()).max(6)
+        .refine((d) => d.every((n) => PAST_DUE_DAYS.includes(n)), `pick from ${PAST_DUE_DAYS.join(', ')}`),
+    }).safeParse(req.body);
+    if (!parsed.success) return badInput(reply, parsed.error);
+    const v = parsed.data;
+    return inDealership(req, async (db, staff) => {
+      requireOwner(staff);
+      const k = kysely(db);
+      await settingsRow(k, staff.dealershipId);
+      await k.updateTable('comm.settings').set({
+        payment_receipts: v.paymentReceipts, payment_reminder_days: v.reminderDays,
+        past_due_notice_days: [...new Set(v.pastDueDays)].sort((a, b) => a - b), updated_at: sql`now()`,
+      }).where('dealership_id', '=', staff.dealershipId).execute();
       return { ok: true };
     });
   });
