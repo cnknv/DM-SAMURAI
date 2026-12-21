@@ -5,7 +5,7 @@
 // row-level security applies to it like to any request. Provider calls happen outside transactions.
 import { createLocalCipher } from '@dmsamurai/shared/crypto';
 import { kysely } from '@dmsamurai/shared/kysely';
-import { queueLoanNotices } from '@dmsamurai/shared/notify';
+import { queueLoanNotices, queueVisitReminders } from '@dmsamurai/shared/notify';
 import { sendSendgridEmail, sendTwilioSms, serverDefault, type SendResult } from '@dmsamurai/shared/providers';
 import nodemailer from 'nodemailer';
 import pg from 'pg';
@@ -177,6 +177,20 @@ async function assessLoans() {
   }
 }
 
+// showroom visit reminders, N hours before the visit (Integrations), with the hourly loan run
+async function remindVisits() {
+  const { rows } = await pool.query<{ id: string }>('SELECT sales.dealerships_with_upcoming_visits() AS id');
+  for (const { id } of rows) {
+    try {
+      const r = await inDealership(id, (db) => queueVisitReminders(kysely(db), id));
+      if (r.queued) console.log(`visits: dealership ${id}: ${r.queued} reminder(s) queued`);
+      for (const e of r.errors) console.error(`visits: dealership ${id}: reminder not sent: ${e}`);
+    } catch (err) {
+      console.error(`visits: dealership ${id}: ${(err as Error).message}`);
+    }
+  }
+}
+
 // shortcut: polls the message table every 5 s instead of pg-boss jobs; move to pg-boss (or LISTEN/NOTIFY)
 // when the worker has jobs that need scheduling, retries and dashboards of their own.
 let stopping = false;
@@ -186,7 +200,8 @@ const timer = setInterval(() => {
 }, POLL_MS);
 // the loan run shares the queue with sending, so the two never overlap
 const queueLoanRun = () => {
-  running = running.then(() => (stopping ? undefined : assessLoans())).catch((err) => console.error('loans:', (err as Error).message));
+  running = running.then(() => (stopping ? undefined : assessLoans())).catch((err) => console.error('loans:', (err as Error).message))
+    .then(() => (stopping ? undefined : remindVisits())).catch((err) => console.error('visits:', (err as Error).message));
 };
 queueLoanRun();
 const loanTimer = setInterval(queueLoanRun, LOAN_RUN_MS);

@@ -37,7 +37,8 @@ interface Data {
     enabled: boolean; twilio: ({ accountSid: string; messagingServiceSid: string | null; tokenHint: string } & Status) | null;
     serverDefault: boolean; senders: Sender[]; defaultSenderId: string | null;
   };
-  notifications: { paymentReceipts: boolean; reminderDays: number; pastDueDays: number[]; quietStart: string; quietEnd: string; rooftopPhone: boolean };
+  notifications: { auto: string[]; reminderDays: number; visitReminderHours: number; pastDueDays: number[]; quietStart: string; quietEnd: string; rooftopPhone: boolean;
+    channelsOn: { sms: boolean; email: boolean } };
 }
 interface TestResult { ok: boolean; error: string | null; warnings: string[]; usingServerDefault: boolean; accountName: string | null }
 
@@ -53,7 +54,8 @@ async function load() {
     data.value = await api<Data>('/api/admin/integrations', { dealershipId: dealershipId.value });
     fillEmail();
     fillSms();
-    Object.assign(notif, { ...data.value.notifications, reminderDays: String(data.value.notifications.reminderDays), error: '', saved: false });
+    Object.assign(notif, { ...data.value.notifications, reminderDays: String(data.value.notifications.reminderDays),
+      visitReminderHours: String(data.value.notifications.visitReminderHours), error: '', saved: false });
   } catch (err) {
     loadError.value = err instanceof ApiError && err.code === 'two_factor_required'
       ? 'Turn on two-factor sign-in first (account menu → Two-factor sign-in).' : "Couldn't load the integrations.";
@@ -61,17 +63,33 @@ async function load() {
 }
 
 // loan notices that go out on their own (the worker's hourly loan run, and a receipt with each payment)
-const REMINDER_DAYS = { 0: 'Off', 1: '1 day before', 2: '2 days before', 3: '3 days before', 5: '5 days before', 7: '7 days before' };
+const REMINDER_DAYS = { 1: '1 day before', 2: '2 days before', 3: '3 days before', 5: '5 days before', 7: '7 days before' };
 const PAST_DUE_CHOICES = [1, 3, 5, 7, 10, 15, 20, 30, 45, 60];
-const notif = reactive({ paymentReceipts: true, reminderDays: '2', pastDueDays: [] as number[], quietStart: '', quietEnd: '', busy: false, error: '', saved: false });
+const VISIT_HOURS = { 1: '1 hour before', 2: '2 hours before', 3: '3 hours before', 4: '4 hours before', 24: '1 day before', 48: '2 days before' };
+const NOTICE_ROWS = [
+  { key: 'payment_receipt', label: 'Payment receipt', when: 'Right after a payment is taken' },
+  { key: 'payment_reminder', label: 'Payment reminder', when: '' },
+  { key: 'past_due_notice', label: 'Past-due notice', when: '' },
+  { key: 'appointment_confirmation', label: 'Visit confirmation', when: 'When a showroom visit is scheduled or moved' },
+  { key: 'appointment_reminder', label: 'Visit reminder', when: '' },
+];
+const noticeCols = [{ key: 'label', label: 'Notification' }, { key: 'when', label: 'When' }, { key: 'sms', label: 'Text' }, { key: 'email', label: 'Email' }];
+const notif = reactive({ auto: [] as string[], reminderDays: '2', visitReminderHours: '24', pastDueDays: [] as number[], quietStart: '', quietEnd: '', busy: false, error: '', saved: false });
+const autoOn = (notice: string, channel: string) => notif.auto.includes(`${notice}.${channel}`);
+const setAuto = (notice: string, channel: string, on: boolean) => {
+  const k = `${notice}.${channel}`;
+  notif.auto = on ? [...notif.auto, k] : notif.auto.filter((x) => x !== k);
+};
 const togglePastDue = (d: number, on: boolean) => {
   notif.pastDueDays = on ? [...notif.pastDueDays, d].sort((a, b) => a - b) : notif.pastDueDays.filter((x) => x !== d);
 };
 async function saveNotifications() {
-  Object.assign(notif, { busy: true, error: '', saved: false });
+  Object.assign(notif, { error: '', saved: false });
+  if (!notif.pastDueDays.length) { notif.error = 'Pick at least one day for past-due notices (untick Text and Email to turn them off).'; return; }
+  notif.busy = true;
   try {
     await api('/api/admin/integrations/notifications', { dealershipId: dealershipId.value,
-      body: { paymentReceipts: notif.paymentReceipts, reminderDays: Number(notif.reminderDays), pastDueDays: notif.pastDueDays } });
+      body: { auto: notif.auto, reminderDays: Number(notif.reminderDays), visitReminderHours: Number(notif.visitReminderHours), pastDueDays: notif.pastDueDays } });
     notif.saved = true;
   } catch {
     notif.error = "Couldn't save. Try again.";
@@ -403,25 +421,53 @@ watch(dealershipId, () => { email.result = null; sms.result = null; sender.open 
       <!-- ================= customer notifications ================= -->
       <DsCard v-if="data">
         <form class="vstack gap-4" @submit.prevent="saveNotifications">
-          <h2 class="h4 mb-0 d-flex align-items-center gap-2"><DsIcon name="loans" />Loan notifications</h2>
+          <h2 class="h4 mb-0 d-flex align-items-center gap-2"><DsIcon name="loans" />Customer notifications</h2>
           <p class="small fg-3 mb-0">
-            Sent to buy-here-pay-here customers by text (to their mobile number) and email, whichever they have. Reminders and past-due
-            notices go out with the hourly loan run, never during quiet hours ({{ notif.quietStart }}–{{ notif.quietEnd }}), and texts only
-            to customers who agreed on the loan page. Every message, sent or not, shows on its loan under Texts and emails.
+            Tick how each notification goes out on its own: by text (to their mobile number), by email, both or neither. Loan
+            notices go to buy-here-pay-here customers; reminders and past-due notices go out with the hourly run, never during quiet
+            hours ({{ notif.quietStart }}–{{ notif.quietEnd }}), and their texts only to customers who agreed on the loan page. Visit
+            notices go to leads with a showroom visit scheduled. Every message, sent or not, shows on the loan or the lead under Texts and
+            emails, where staff can also send one by hand.
           </p>
+          <DsAlert v-if="!data.notifications.channelsOn.sms || !data.notifications.channelsOn.email" theme="info" class="mb-0">
+            <template v-if="!data.notifications.channelsOn.sms && !data.notifications.channelsOn.email">Texting and email aren't set up yet</template>
+            <template v-else-if="!data.notifications.channelsOn.sms">Texting isn't set up yet</template>
+            <template v-else>Email isn't set up yet</template>
+            (see above): those messages are recorded as not sent until it is.
+          </DsAlert>
           <DsAlert v-if="!data.notifications.rooftopPhone" theme="warning" class="mb-0">
-            The messages tell customers to call the rooftop, but it has no phone number, so they can't be sent.
+            The rooftop has no phone number. Every text and email tells customers to call it, so none of these can be sent until you add it.
             Add it under <RouterLink :to="{ name: 'rooftop' }">Rooftop</RouterLink>.
           </DsAlert>
-          <DsCheckbox v-model="notif.paymentReceipts" label="Send a receipt when a payment is taken" />
-          <div style="max-width: 260px"><DsSelect v-model="notif.reminderDays" label="Payment reminder" :options="REMINDER_DAYS" /></div>
-          <fieldset>
-            <legend class="form-label">Past-due notice, on these days past due</legend>
-            <div class="d-flex flex-wrap gap-4">
-              <DsCheckbox v-for="d in PAST_DUE_CHOICES" :key="d" :model-value="notif.pastDueDays.includes(d)" :label="`${d}`"
-                @update:model-value="togglePastDue(d, $event)" />
-            </div>
-          </fieldset>
+          <DsTable :columns="noticeCols" :rows="NOTICE_ROWS" row-key="key">
+            <template #cell-label="{ row }"><span class="fw-semibold">{{ row.label }}</span></template>
+            <template #cell-when="{ row }">
+              <div v-if="row.key === 'payment_reminder'" style="max-width: 200px">
+                <DsSelect v-model="notif.reminderDays" label="Days before the due date" :options="REMINDER_DAYS" />
+              </div>
+              <div v-else-if="row.key === 'appointment_reminder'" style="max-width: 200px">
+                <DsSelect v-model="notif.visitReminderHours" label="Before the visit" :options="VISIT_HOURS" />
+              </div>
+              <fieldset v-else-if="row.key === 'past_due_notice'">
+                <legend class="small fg-3">On these days past due</legend>
+                <div class="d-flex flex-wrap gap-3">
+                  <DsCheckbox v-for="d in PAST_DUE_CHOICES" :key="d" :model-value="notif.pastDueDays.includes(d)" :label="`${d}`"
+                    @update:model-value="togglePastDue(d, $event)" />
+                </div>
+              </fieldset>
+              <span v-else class="fg-3">{{ row.when }}</span>
+            </template>
+            <template #cell-sms="{ row }">
+              <DsCheckbox :model-value="autoOn(row.key, 'sms')" label="Text" @update:model-value="setAuto(row.key, 'sms', $event)" />
+            </template>
+            <template #cell-email="{ row }">
+              <DsCheckbox :model-value="autoOn(row.key, 'email')" label="Email" @update:model-value="setAuto(row.key, 'email', $event)" />
+            </template>
+          </DsTable>
+          <p class="small fg-3 mb-0">
+            Staff invites and password resets always go by email. Service messages (service appointment reminders, estimate approval,
+            vehicle ready) will be added here with the Service module.
+          </p>
           <DsAlert v-if="notif.error" class="mb-0">{{ notif.error }}</DsAlert>
           <DsAlert v-if="notif.saved" theme="success" class="mb-0">Saved.</DsAlert>
           <div><DsButton type="submit" :loading="notif.busy">Save notifications</DsButton></div>

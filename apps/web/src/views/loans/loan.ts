@@ -50,12 +50,25 @@ const MESSAGE_TONES: Record<string, Tone> = {
   blocked: 'warning', failed: 'danger', undelivered: 'danger', bounced: 'danger', dropped: 'danger', spam_report: 'danger',
 };
 export const messageTone = (status: string) => toneBadge(MESSAGE_TONES[status] ?? 'neutral');
-/** why comm.send() didn't send it, in words, with where to fix it */
-export const BLOCK_REASONS: Record<string, string> = {
-  not_configured: "Texts or email aren't set up for this rooftop (Rooftop → Integrations).",
-  suppressed: 'They opted out (replied STOP or unsubscribed).',
-  no_consent: "They haven't agreed to texts about their account.",
-  no_relationship: 'Not a customer of this rooftop.',
-  a2p_not_approved: 'Automatic texts need an approved A2P campaign on the sending number (Rooftop → Integrations).',
-  frequency_cap: 'The weekly limit of collection texts to this number is reached.',
+/** why a text or email wasn't sent, in words, with where to fix it */
+export function whyNotSent(channel: string, reason: string | null): string {
+  const text = channel === 'sms';
+  switch (reason) {
+    case 'not_configured': return text ? "Texting isn't set up for this rooftop. Set it up under Rooftop → Integrations → Texting."
+      : "Email isn't set up for this rooftop. Set it up under Rooftop → Integrations → Email.";
+    case 'no_address': return text ? 'No mobile number on file. Add one on the customer page.' : 'No email address on file. Add one on the customer page.';
+    case 'suppressed': return text ? 'They opted out of texts (replied STOP).' : 'They unsubscribed, or earlier emails bounced.';
+    case 'no_consent': return 'They haven\'t agreed to texts about their account. If they have, click "They agreed" above.';
+    case 'no_relationship': return 'Not a customer of this rooftop.';
+    case 'a2p_not_approved': return "The sending number's A2P 10DLC campaign isn't approved yet (Rooftop → Integrations → Texting).";
+    case 'frequency_cap': return 'The weekly limit of texts to this number is reached.';
+    default: return reason ?? 'Not sent.';
+  }
+}
+/** a template value the message needs but doesn't have (409 template_incomplete), in words */
+export const MISSING_VALUE: Record<string, string> = {
+  'dealership.phone': 'The rooftop has no phone number. Every text and email tells customers to call it, so nothing can be sent until you add it under Rooftop.',
+  'dealership.name': 'The rooftop has no name. Add it under Rooftop.',
+  'customer.first_name': "The customer has no first name. Add it on the customer page.",
+  'loan.next_due_date': 'The loan has no next due date.',
 };

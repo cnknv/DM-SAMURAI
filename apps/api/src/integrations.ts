@@ -7,6 +7,7 @@
 // (CLAUDE.md rule 7), and never sends a message: sending goes through comm.send() and the worker.
 import { createLocalCipher } from '@dmsamurai/shared/crypto';
 import { toE164 } from '@dmsamurai/shared/phone';
+import { LOAN_NOTICES, NOTICE_CHANNELS, VISIT_NOTICES } from '@dmsamurai/shared/notify';
 import {
   checkSendgrid, checkTwilio, findTwilioNumber, SENDGRID_KEY, serverDefault, TWILIO_ACCOUNT_SID, TWILIO_SERVICE_SID, type CheckResult,
 } from '@dmsamurai/shared/providers';
@@ -121,6 +122,8 @@ async function emailSenderRow(k: Kysely<DB>) {
 
 // the days past due a notice may go out on (the migration's CHECK allows these)
 const PAST_DUE_DAYS = [1, 2, 3, 4, 5, 6, 7, 10, 14, 15, 20, 21, 30, 45, 60, 90];
+// automatic notices (loans, showroom visits) × channels, as stored in comm.settings.auto_notices
+const AUTO_NOTICES = [...LOAN_NOTICES, ...VISIT_NOTICES].flatMap((n) => NOTICE_CHANNELS.map((c) => `${n}.${c}`)) as [string, ...string[]];
 
 export function registerIntegrationRoutes(app: FastifyInstance) {
   app.get('/api/admin/integrations', (req) =>
@@ -150,7 +153,9 @@ export function registerIntegrationRoutes(app: FastifyInstance) {
           senders, defaultSenderId: settings.default_sms_sender_id,
         },
         notifications: {
-          paymentReceipts: settings.payment_receipts, reminderDays: settings.payment_reminder_days, pastDueDays: settings.past_due_notice_days,
+          auto: settings.auto_notices, reminderDays: settings.payment_reminder_days, pastDueDays: settings.past_due_notice_days,
+          visitReminderHours: settings.visit_reminder_hours,
+          channelsOn: { sms: settings.sms_enabled, email: settings.email_enabled },
           quietStart: settings.quiet_hours_start.slice(0, 5), quietEnd: settings.quiet_hours_end.slice(0, 5),
           rooftopPhone: !!rooftop.phone, // the loan messages give it: without it they can't be written
         },
@@ -219,9 +224,10 @@ export function registerIntegrationRoutes(app: FastifyInstance) {
   // which loan notices go out on their own (receipts, reminders before the due date, past-due notices)
   app.post('/api/admin/integrations/notifications', async (req, reply) => {
     const parsed = z.object({
-      paymentReceipts: z.boolean(),
-      reminderDays: z.number().int().min(0).max(14),
-      pastDueDays: z.array(z.number().int()).max(6)
+      auto: z.array(z.enum(AUTO_NOTICES)),
+      reminderDays: z.number().int().min(1).max(14),
+      visitReminderHours: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(24), z.literal(48)]),
+      pastDueDays: z.array(z.number().int()).min(1, 'pick at least one day').max(6)
         .refine((d) => d.every((n) => PAST_DUE_DAYS.includes(n)), `pick from ${PAST_DUE_DAYS.join(', ')}`),
     }).safeParse(req.body);
     if (!parsed.success) return badInput(reply, parsed.error);
@@ -231,7 +237,7 @@ export function registerIntegrationRoutes(app: FastifyInstance) {
       const k = kysely(db);
       await settingsRow(k, staff.dealershipId);
       await k.updateTable('comm.settings').set({
-        payment_receipts: v.paymentReceipts, payment_reminder_days: v.reminderDays,
+        auto_notices: AUTO_NOTICES.filter((n) => v.auto.includes(n)), payment_reminder_days: v.reminderDays, visit_reminder_hours: v.visitReminderHours,
         past_due_notice_days: [...new Set(v.pastDueDays)].sort((a, b) => a - b), updated_at: sql`now()`,
       }).where('dealership_id', '=', staff.dealershipId).execute();
       return { ok: true };

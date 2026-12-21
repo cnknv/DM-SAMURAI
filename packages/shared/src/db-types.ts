@@ -358,6 +358,7 @@ export interface CommSenderIdentity {
 }
 
 export interface CommSettings {
+  auto_notices: Generated<string[]>;
   collections_allowed_days: Generated<number[]>;
   collections_max_texts_per_week: Generated<number>;
   dealership_id: string;
@@ -366,13 +367,13 @@ export interface CommSettings {
   email_enabled: Generated<boolean>;
   email_provider: Generated<string>;
   past_due_notice_days: Generated<number[]>;
-  payment_receipts: Generated<boolean>;
   payment_reminder_days: Generated<number>;
   quiet_hours_end: Generated<string>;
   quiet_hours_start: Generated<string>;
   sms_enabled: Generated<boolean>;
   stop_footer_sms: Generated<string>;
   updated_at: Generated<Timestamp>;
+  visit_reminder_hours: Generated<number>;
 }
 
 export interface CommSuppression {

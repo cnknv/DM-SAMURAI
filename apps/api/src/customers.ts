@@ -8,6 +8,10 @@ import type { FastifyInstance } from 'fastify';
 import { sql, type Kysely } from 'kysely';
 import type { DB } from '@dmsamurai/shared/db-types';
 import { z } from 'zod';
+import { TemplateError } from '@dmsamurai/shared/comm';
+import { autoChannels, NOTICE_CHANNELS, notifyVisit, sentReport, VISIT_NOTICES, type NoticeChannel, type VisitNotice } from '@dmsamurai/shared/notify';
+import { settingsRow } from '@dmsamurai/shared/send';
+import { recentMessages } from './comm.js';
 import { kysely } from './kysely.js';
 import { HttpError, inDealership, type Staff } from './tenant.js';
 import { badInput } from './validate.js';
@@ -126,7 +130,7 @@ export function registerCustomerRoutes(app: FastifyInstance) {
       const k = kysely(db);
       const customer = await k.selectFrom('master.customer').selectAll().where('id', '=', req.params.id).executeTakeFirst();
       if (!customer) throw new HttpError(404, 'not_found');
-      const [points, address, deals, lead, kind] = await Promise.all([
+      const [points, address, deals, lead, kind, reach, messages, settings, rooftop] = await Promise.all([
         k.selectFrom('master.customer_contact_point').select(['channel', 'value']).where('customer_id', '=', customer.id)
           .where('is_primary', '=', true).execute(),
         k.selectFrom('master.customer_address').selectAll().where('customer_id', '=', customer.id).where('is_primary', '=', true)
@@ -135,6 +139,12 @@ export function registerCustomerRoutes(app: FastifyInstance) {
           'model_year', 'make', 'model', 'trim', 'selling_price']).where('buyer_id', '=', customer.id).orderBy('created_at', 'desc').execute(),
         latestLead(k, customer.id),
         k.selectFrom('master.v_customer_list').select(['is_customer', 'interested_in']).where('id', '=', customer.id).executeTakeFirst(),
+        k.selectFrom('master.customer_contact_point').select('channel').where('customer_id', '=', customer.id)
+          .where('channel', 'in', ['mobile', 'email']).execute(),
+        // texts and emails about their showroom visits
+        visitMessages(k, customer.id),
+        settingsRow(k, customer.dealership_id),
+        k.selectFrom('platform.dealership').select('phone').where('id', '=', customer.dealership_id).executeTakeFirstOrThrow(),
       ]);
       const phone = points.find((p) => p.channel !== 'email');
       return {
@@ -142,6 +152,13 @@ export function registerCustomerRoutes(app: FastifyInstance) {
         email: points.find((p) => p.channel === 'email')?.value ?? null, address: address ?? null, deals,
         isCustomer: !!kind?.is_customer, lead: lead ? { ...lead, interested_in: kind?.interested_in ?? null } : null,
         interests: lead ? await interestsOf(k, lead.id) : [],
+        notify: {
+          messages,
+          reachable: { sms: reach.some((c) => c.channel === 'mobile'), email: reach.some((c) => c.channel === 'email') },
+          doNotContact: customer.do_not_contact,
+          channelsOn: { sms: settings.sms_enabled, email: settings.email_enabled },
+          rooftopPhone: !!rooftop.phone, // every visit text and email gives it
+        },
         salesperson: lead?.assigned_user_id
           ? (await k.selectFrom('platform.app_user').select(['id', sql<string>`first_name || ' ' || last_name`.as('name')])
             .where('id', '=', lead.assigned_user_id).executeTakeFirst()) ?? null
@@ -186,6 +203,7 @@ export function registerCustomerRoutes(app: FastifyInstance) {
         appointment_at: lead.appointmentAt ?? null, status: lead.appointmentAt ? 'appointment' : 'new',
       }).returning('id').executeTakeFirstOrThrow();
       if (lead.inventoryUnitId) await addInterest(k, staff, leadId, lead.inventoryUnitId);
+      if (lead.appointmentAt) await confirmVisit(k, staff, leadId, (m) => req.log.warn(m));
       return created;
     });
   });
@@ -206,16 +224,55 @@ export function registerCustomerRoutes(app: FastifyInstance) {
         lost_reason: v.status === 'lost' ? v.lostReason ?? null : null,
       };
       const open = await latestLead(k, person.id);
+      let leadId: string;
       if (open && open.status !== 'sold') {
         await k.updateTable('sales.lead').set({
           ...set, first_response_at: open.first_response_at ?? (v.status === 'new' ? null : sql`now()`),
         }).where('id', '=', open.id).execute();
+        leadId = open.id;
       } else {
-        await k.insertInto('sales.lead').values({
+        leadId = (await k.insertInto('sales.lead').values({
           dealership_id: staff.dealershipId, customer_id: person.id, source: 'walk_in', assigned_user_id: staff.appUserId, ...set,
-        }).execute();
+        }).returning('id').executeTakeFirstOrThrow()).id;
       }
+      // a visit scheduled or moved: confirm it (the same time again sends nothing)
+      const moved = v.status === 'appointment' && v.appointmentAt
+        && (open?.status !== 'appointment' || open.appointment_at?.getTime() !== v.appointmentAt.getTime());
+      if (moved) await confirmVisit(k, staff, leadId, (m) => req.log.warn(m));
       return { ok: true };
+    });
+  });
+
+  // just the person's visit texts and emails: the page re-checks them while some are still going out
+  app.get<{ Params: { id: string } }>('/api/customers/:id/messages', (req) => {
+    if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
+    return inDealership(req, async (db) => ({ messages: await visitMessages(kysely(db), req.params.id) }));
+  });
+
+  // "send now": a visit confirmation or reminder for the person's scheduled showroom visit, on the channels staff tick
+  app.post<{ Params: { id: string } }>('/api/customers/:id/notify', async (req, reply) => {
+    if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
+    const parsed = z.object({
+      notice: z.enum(VISIT_NOTICES as [VisitNotice, ...VisitNotice[]]),
+      channels: z.array(z.enum(NOTICE_CHANNELS as [NoticeChannel, ...NoticeChannel[]])).min(1).default(NOTICE_CHANNELS),
+    }).safeParse(req.body);
+    if (!parsed.success) return badInput(reply, parsed.error);
+    return inDealership(req, async (db, staff) => {
+      const k = kysely(db);
+      const person = await k.selectFrom('master.customer').select(['id', 'do_not_contact']).where('id', '=', req.params.id).executeTakeFirst();
+      if (!person) throw new HttpError(404, 'not_found');
+      if (person.do_not_contact) throw new HttpError(409, 'do_not_contact');
+      const lead = await latestLead(k, person.id);
+      if (!lead || lead.status !== 'appointment' || !lead.appointment_at) throw new HttpError(409, 'no_visit');
+      if (lead.appointment_at.getTime() < Date.now()) throw new HttpError(409, 'visit_passed');
+      const channels = [...new Set(parsed.data.channels)];
+      try {
+        const sent = await notifyVisit(k, staff.dealershipId, lead.id, parsed.data.notice, { channels, sentBy: staff.appUserId });
+        return { sent: sentReport(channels, sent) };
+      } catch (err) {
+        if (err instanceof TemplateError) return reply.code(409).send({ error: 'template_incomplete', missing: /\{\{([\w.]+)\}\}/.exec(err.message)?.[1] ?? null });
+        throw err;
+      }
     });
   });
 
@@ -334,6 +391,23 @@ const LeadUpdate = z.object({
   appointmentAt: when,
   lostReason: optionalText(200),
 }).refine((v) => v.status !== 'appointment' || v.appointmentAt, { path: ['appointmentAt'], message: 'pick the date and time' });
+
+const visitMessages = (k: Kysely<DB>, customerId: string) =>
+  recentMessages(k).where('customer_id', '=', customerId).where('related_type', '=', 'lead').execute();
+
+/** Queue the visit confirmation on the channels ticked in Integrations. Never stops the scheduling: a problem is logged. */
+async function confirmVisit(k: Kysely<DB>, staff: Staff, leadId: string, warn: (m: string) => void) {
+  const channels = autoChannels((await settingsRow(k, staff.dealershipId)).auto_notices, 'appointment_confirmation');
+  if (!channels.length) return;
+  await sql`SAVEPOINT confirm`.execute(k);
+  try {
+    await notifyVisit(k, staff.dealershipId, leadId, 'appointment_confirmation', { channels, sentBy: null });
+    await sql`RELEASE SAVEPOINT confirm`.execute(k);
+  } catch (err) {
+    await sql`ROLLBACK TO SAVEPOINT confirm`.execute(k);
+    warn(`visit confirmation not queued: ${(err as Error).message}`);
+  }
+}
 
 /** The person's newest lead (duplicates aside), if any. */
 export const latestLead = (k: Kysely<DB>, customerId: string) =>

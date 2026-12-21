@@ -11,6 +11,7 @@ import DsCard from '../../components/ds/DsCard.vue';
 import DsInput from '../../components/ds/DsInput.vue';
 import DsSelect from '../../components/ds/DsSelect.vue';
 import DsTable from '../../components/ds/DsTable.vue';
+import NotifyCard, { type NotifyInfo } from '../../components/NotifyCard.vue';
 import { formatDate, formatMoment, formatMoney } from '../../format';
 import AppShell from '../../layouts/AppShell.vue';
 import { dealershipId } from '../../session';
@@ -31,9 +32,18 @@ interface Detail {
   lead: { id: string; status: string; source: string; appointment_at: string | null; interested_in: string | null; lost_reason: string | null } | null;
   interests: Interest[];
   salesperson: { id: string; name: string } | null;
+  notify: NotifyInfo;
 }
 
 const route = useRoute();
+// showroom visit texts and emails: what can be sent now, and why not
+const VISIT_NOTICES = { appointment_confirmation: 'Visit confirmation', appointment_reminder: 'Visit reminder' };
+const visitUnavailable = computed((): Record<string, string> => {
+  const l = detail.value?.lead;
+  const why = !l || l.status !== 'appointment' || !l.appointment_at ? 'No visit scheduled. Use "Schedule visit" above.'
+    : new Date(l.appointment_at) < new Date() ? 'The visit time has passed. Reschedule it first.' : '';
+  return why ? { appointment_confirmation: why, appointment_reminder: why } : {};
+});
 const router = useRouter();
 const isNew = computed(() => route.name === 'lead-add');
 const leadForm = ref({ source: 'walk_in', inventoryUnitId: '', appointmentAt: '' });
@@ -242,6 +252,10 @@ const title = computed(() => (isNew.value ? 'Add lead' : form.value.customerType
           <DsAlert v-if="leadError">{{ leadError }}</DsAlert>
         </div>
       </DsCard>
+
+      <NotifyCard v-if="detail?.lead" :info="detail.notify" :send-url="`/api/customers/${detail.customer.id}/notify`" :messages-url="`/api/customers/${detail.customer.id}/messages`" :notices="VISIT_NOTICES"
+        :customer-id="detail.customer.id" :unavailable="visitUnavailable"
+        :errors="{ no_visit: 'No visit is scheduled. Schedule one first.', visit_passed: 'The visit time has passed. Reschedule it first.' }" @sent="load" />
 
       <LeadCars v-if="detail" :person-id="detail.customer.id" :cars="detail.interests" @changed="load" />
 

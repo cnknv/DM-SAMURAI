@@ -92,13 +92,15 @@ check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$2],
 # the worker sends queued mail every 5 s
 wait_sent() { for _ in $(seq 1 30); do [ "$(q "SELECT count(*) FROM comm.message WHERE dealership_id = '$D' AND channel = 'email' AND status IN ('queued','sending')")" = 0 ] && break; sleep 1; done; }
 # the hourly run's notices for this rooftop, now (as the worker does it, in the worker container)
-notices() {
+notices() { run_notices queueLoanNotices; }
+visit_reminders() { run_notices queueVisitReminders; }
+run_notices() {
   docker compose exec -T -w /app/worker worker node --input-type=module -e "
-    import pg from 'pg'; import { kysely } from '@dmsamurai/shared/kysely'; import { queueLoanNotices } from '@dmsamurai/shared/notify';
+    import pg from 'pg'; import { kysely } from '@dmsamurai/shared/kysely'; import { $1 } from '@dmsamurai/shared/notify';
     pg.types.setTypeParser(pg.types.builtins.DATE, (v) => v);
     const c = new pg.Client({ connectionString: process.env.DATABASE_URL }); await c.connect();
     await c.query('BEGIN'); await c.query(\"SELECT set_config('app.dealership_id', '$D', true)\");
-    const r = await queueLoanNotices(kysely(c), '$D'); await c.query('COMMIT'); await c.end();
+    const r = await $1(kysely(c), '$D'); await c.query('COMMIT'); await c.end();
     console.log(r.queued + ' ' + r.errors.length);"
 }
 msgs() { q "SELECT string_agg(channel||':'||purpose||':'||status||coalesce(':'||blocked_reason, ''), ',' ORDER BY channel, purpose, queued_at) FROM comm.message WHERE dealership_id = '$D' AND purpose = '$1'"; }
@@ -118,9 +120,11 @@ TODAY=$(q "SELECT (now() AT TIME ZONE 'America/Chicago')::date")
 
 # --- settings ---
 get /api/admin/integrations
-check "notification defaults" "$(grep -o '"notifications":{[^}]*}' <<<"$R" | grep -o '"paymentReceipts":[a-z]*,"reminderDays":[0-9]*,"pastDueDays":\[[0-9,]*\]')" '"paymentReceipts":true,"reminderDays":2,"pastDueDays":[3,10]'
-post '{"paymentReceipts":true,"reminderDays":3,"pastDueDays":[10,3,99]}' /api/admin/integrations/notifications; check "past-due day not on the list refused" "$(code)" "[400]"
-post '{"paymentReceipts":true,"reminderDays":3,"pastDueDays":[10,3]}' /api/admin/integrations/notifications; check "settings saved" "$(code)" "[200]"
+check "notification defaults: every notice, both channels" "$(grep -o '"auto":\[[^]]*\],"reminderDays":[0-9]*,"pastDueDays":\[[0-9,]*\]' <<<"$R")" '"auto":["payment_receipt.sms","payment_receipt.email","payment_reminder.sms","payment_reminder.email","past_due_notice.sms","past_due_notice.email","appointment_confirmation.sms","appointment_confirmation.email","appointment_reminder.sms","appointment_reminder.email"],"reminderDays":2,"pastDueDays":[3,10]'
+ALL='"payment_receipt.sms","payment_receipt.email","payment_reminder.sms","payment_reminder.email","past_due_notice.sms","past_due_notice.email","appointment_confirmation.sms","appointment_confirmation.email","appointment_reminder.sms","appointment_reminder.email"'
+post "{\"auto\":[$ALL],\"reminderDays\":3,\"visitReminderHours\":24,\"pastDueDays\":[10,3,99]}" /api/admin/integrations/notifications; check "past-due day not on the list refused" "$(code)" "[400]"
+post '{"auto":["payment_receipt.fax"],"reminderDays":3,"visitReminderHours":24,"pastDueDays":[3]}' /api/admin/integrations/notifications; check "unknown channel refused" "$(code)" "[400]"
+post "{\"auto\":[$ALL],\"reminderDays\":3,\"visitReminderHours\":24,\"pastDueDays\":[10,3]}" /api/admin/integrations/notifications; check "settings saved" "$(code)" "[200]"
 check "stored sorted" "$(q "SELECT payment_reminder_days||' '||past_due_notice_days::text FROM comm.settings WHERE dealership_id = '$D'")" "3 {3,10}"
 # no quiet hours and every day allowed, so the test gives the same answer at any hour
 q "UPDATE comm.settings SET quiet_hours_start = '00:00', quiet_hours_end = '00:00', collections_allowed_days = '{1,2,3,4,5,6,7}' WHERE dealership_id = '$D'" >/dev/null
@@ -149,30 +153,71 @@ check "run queues the past-due notice" "$(notices)" "1 0"
 check "past-due: email queued" "$(msgs past_due_notice | cut -d, -f1)" "email:past_due_notice:queued"
 q "UPDATE bhph.loan_account SET days_past_due = 0 WHERE id = '$L'" >/dev/null
 
-# --- a payment sends a receipt ---
+# --- a payment sends a receipt, on the ticked channels only (here: email, not text) ---
+post '{"auto":["payment_receipt.email","payment_reminder.sms","payment_reminder.email","past_due_notice.sms","past_due_notice.email"],"reminderDays":3,"visitReminderHours":24,"pastDueDays":[3,10]}' /api/admin/integrations/notifications
 post '{"amount":"150","method":"cash"}' /api/loans/$L/payments; check "payment taken" "$(code)" "[200]"
 RCPT=$(grep -o '"receiptNumber":"[^"]*"' <<<"$R" | cut -d'"' -f4)
-check "receipt queued with the payment" "$(msgs payment_receipt)" "email:payment_receipt:queued,sms:payment_receipt:blocked:not_configured"
+check "receipt by email only (text unticked)" "$(msgs payment_receipt)" "email:payment_receipt:queued"
 wait_sent
 check "receipt email arrived" "$(sink_mail | grep -c "Receipt number: $RCPT")" "1"
 check "nothing failed to send" "$(q "SELECT count(*) FROM comm.message WHERE dealership_id = '$D' AND status = 'failed'")" "0"
 
 # --- the loan page: messages, consent, send now ---
 get /api/loans/$L
-check "loan shows its messages" "$(grep -o '"messages":\[.*\],"textConsent"' <<<"$R" | grep -o '"purpose":"' | wc -l | tr -d ' ')" "6"
+get /api/loans/$L/messages; check "loan messages on their own (for re-checking)" "$(grep -o '"purpose":"' <<<"$R" | wc -l | tr -d ' ')" "5"
+get /api/loans/$L
+check "loan shows its messages" "$(grep -o '"messages":\[.*\],"textConsent"' <<<"$R" | grep -o '"purpose":"' | wc -l | tr -d ' ')" "5"
 check "no answer on texts yet; reachable both ways" "$(grep -o '"textConsent":null,"reachable":{"sms":true,"email":true}' <<<"$R" | wc -l | tr -d ' ')" "1"
 post '{"granted":true}' /api/loans/$L/text-consent; check "consent saved" "$(code)" "[200]"
 get /api/loans/$L; check "consent shows" "$(grep -o '"textConsent":{"granted":true' <<<"$R" | wc -l | tr -d ' ')" "1"
 post '{"notice":"payment_reminder"}' /api/loans/$L/notify
-check "send now: email on its way, text not set up" "$(grep -o '"channel":"[a-z]*","status":"[a-z]*"' <<<"$R" | tr '\n' ' ')" '"channel":"sms","status":"blocked" "channel":"email","status":"queued" '
-check "sent by staff is recorded" "$(q "SELECT count(*) FROM comm.message WHERE dealership_id = '$D' AND purpose = 'payment_reminder' AND sent_by = '$OWN'")" "2"
+check "send now: text not set up, email on its way" "$(grep -o '"channel":"[a-z]*","status":"[a-z]*","blockedReason":[a-z_"]*' <<<"$R" | tr '\n' ' ')" '"channel":"sms","status":"blocked","blockedReason":"not_configured" "channel":"email","status":"queued","blockedReason":null '
+post '{"notice":"payment_reminder","channels":["email"]}' /api/loans/$L/notify
+check "send now, email ticked only" "$(grep -o '"channel":"[a-z]*"' <<<"$R" | tr '\n' ' ')" '"channel":"email" '
+post '{"notice":"payment_reminder","channels":[]}' /api/loans/$L/notify; check "nothing ticked refused" "$(code)" "[400]"
+check "sent by staff is recorded" "$(q "SELECT count(*) FROM comm.message WHERE dealership_id = '$D' AND purpose = 'payment_reminder' AND sent_by = '$OWN'")" "3"
 post '{"notice":"bogus"}' /api/loans/$L/notify; check "unknown notice refused" "$(code)" "[400]"
 q "UPDATE platform.dealership SET phone = NULL WHERE id = '$D'" >/dev/null
-post '{"notice":"past_due_notice"}' /api/loans/$L/notify; check "rooftop without a phone: explained, nothing recorded" "$(grep -o '"error":"[a-z_]*"' <<<"$R") $(code)" '"error":"template_incomplete" [409]'
+get /api/loans/$L; check "loan page warns: rooftop has no phone" "$(grep -o '"rooftopPhone":false' <<<"$R")" '"rooftopPhone":false'
+post '{"notice":"past_due_notice"}' /api/loans/$L/notify; check "rooftop without a phone: says which value is missing" "$(grep -o '"error":"[a-z_]*","missing":"[a-z_.]*"' <<<"$R") $(code)" '"error":"template_incomplete","missing":"dealership.phone" [409]'
 post '{"amount":"150","method":"cash"}' /api/loans/$L/payments
-check "a receipt that can't be written never stops the payment" "$(code) $(msgs payment_receipt | tr ',' '\n' | wc -l | tr -d ' ')" "[200] 2"
+check "a receipt that can't be written never stops the payment" "$(code) $(msgs payment_receipt | tr ',' '\n' | wc -l | tr -d ' ')" "[200] 1"
 q "UPDATE platform.dealership SET phone = '+15125550199' WHERE id = '$D'" >/dev/null
+# --- showroom visits: confirmation when scheduled or moved, reminder N hours before, send now ---
+post "{\"auto\":[$ALL],\"reminderDays\":3,\"visitReminderHours\":2,\"pastDueDays\":[3,10]}" /api/admin/integrations/notifications
+check "visit reminder hours saved" "$(code) $(q "SELECT visit_reminder_hours FROM comm.settings WHERE dealership_id = '$D'")" "[200] 2"
+at() { q "SELECT to_char((now() + interval '$1') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:00\"Z\"')"; }
+vmsgs() { q "SELECT string_agg(channel||':'||purpose||':'||status||coalesce(':'||blocked_reason, ''), ',' ORDER BY queued_at, channel) FROM comm.message WHERE dealership_id = '$D' AND related_type = 'lead'"; }
+post "{\"customer\":{\"firstName\":\"Vi\",\"lastName\":\"Visitor\",\"phone\":\"512 555 0172\",\"email\":\"vi@e40.example\"},\"lead\":{\"source\":\"walk_in\",\"appointmentAt\":\"$(at '90 minutes')\"}}" /api/leads
+V=$(id); check "lead with a visit" "$(code)" "[200]"
+check "visit confirmed on its own (text not set up)" "$(vmsgs)" "email:appointment_confirmation:queued,sms:appointment_confirmation:blocked:not_configured"
+SAME=$(q "SELECT to_char(appointment_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM sales.lead WHERE customer_id = '$V'")
+post "{\"status\":\"appointment\",\"appointmentAt\":\"$SAME\"}" /api/customers/$V/lead
+check "same time again: no new confirmation" "$(code) $(vmsgs | tr ',' '\n' | wc -l | tr -d ' ')" "[200] 2"
+check "run: visit confirmed at short notice, no reminder" "$(visit_reminders)" "0 0"
+post "{\"status\":\"appointment\",\"appointmentAt\":\"$(at '100 minutes')\"}" /api/customers/$V/lead
+check "visit moved: confirmed again" "$(vmsgs | tr ',' '\n' | grep -c appointment_confirmation)" "4"
+q "UPDATE comm.message SET queued_at = queued_at - interval '5 hours' WHERE dealership_id = '$D' AND related_type = 'lead'" >/dev/null
+check "run: reminder 2 hours before" "$(visit_reminders)" "1 0"
+check "reminder: email queued, text not set up" "$(vmsgs | tr ',' '\n' | grep appointment_reminder | sort | tr '\n' ' ')" "email:appointment_reminder:queued sms:appointment_reminder:blocked:not_configured "
+check "run again: nothing new" "$(visit_reminders)" "0 0"
+post '{"notice":"appointment_reminder","channels":["email"]}' /api/customers/$V/notify
+check "send now: visit reminder by email" "$(grep -o '"channel":"[a-z]*","status":"[a-z]*"' <<<"$R")" '"channel":"email","status":"queued"'
+get /api/customers/$V
+check "lead page shows its visit messages" "$(grep -o '"notify":{"messages":\[.*\],"reachable":{"sms":true,"email":true}' <<<"$R" | grep -o '"purpose":"' | wc -l | tr -d ' ')" "7"
+get /api/customers/$V/messages; check "visit messages on their own (for re-checking)" "$(grep -o '"purpose":"' <<<"$R" | wc -l | tr -d ' ')" "7"
+wait_sent
+check "visit emails arrived" "$(sink_mail | grep -c 'Subject: Your visit to ZZ Notify Motors') $(sink_mail | grep -c 'Subject: Reminder: your visit to ZZ Notify Motors')" "2 2"
+q "UPDATE sales.lead SET appointment_at = now() - interval '1 hour' WHERE customer_id = '$V'" >/dev/null
+post '{"notice":"appointment_confirmation"}' /api/customers/$V/notify; check "visit passed: refused" "$(grep -o '"error":"[a-z_]*"' <<<"$R")" '"error":"visit_passed"'
+post "{\"status\":\"contacted\"}" /api/customers/$V/lead
+post '{"notice":"appointment_confirmation"}' /api/customers/$V/notify; check "no visit: refused" "$(grep -o '"error":"[a-z_]*"' <<<"$R")" '"error":"no_visit"'
+
+q "DELETE FROM master.customer_contact_point WHERE channel = 'email' AND customer_id = (SELECT borrower_id FROM bhph.loan_account WHERE id = '$L')" >/dev/null
+post '{"notice":"payment_reminder","channels":["email"]}' /api/loans/$L/notify
+check "no email on file: that channel says so" "$(grep -o '"channel":"email","status":"blocked","blockedReason":"[a-z_]*"' <<<"$R")" '"channel":"email","status":"blocked","blockedReason":"no_address"'
 q "UPDATE master.customer SET do_not_contact = true WHERE id = (SELECT borrower_id FROM bhph.loan_account WHERE id = '$L')" >/dev/null
-post '{"notice":"payment_reminder"}' /api/loans/$L/notify; check "do-not-contact: nothing sent" "$(grep -o '"error":"[a-z_]*"' <<<"$R")" '"error":"no_contact"'
+post '{"notice":"payment_reminder"}' /api/loans/$L/notify; check "do-not-contact: nothing sent" "$(grep -o '"error":"[a-z_]*"' <<<"$R") $(code)" '"error":"do_not_contact" [409]'
+get /api/loans/$L; check "loan page knows: do not contact" "$(grep -o '"doNotContact":true' <<<"$R")" '"doNotContact":true'
 
 echo; [ $fails = 0 ] && echo "all checks passed" || { echo "$fails failed"; exit 1; }
