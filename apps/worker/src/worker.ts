@@ -7,6 +7,7 @@ import { createLocalCipher } from '@dmsamurai/shared/crypto';
 import { kysely } from '@dmsamurai/shared/kysely';
 import { queueLoanNotices, queueVisitReminders } from '@dmsamurai/shared/notify';
 import { sendSendgridEmail, sendTwilioSms, serverDefault, type SendResult } from '@dmsamurai/shared/providers';
+import { replyAddress } from '@dmsamurai/shared/webhooks';
 import nodemailer from 'nodemailer';
 import pg from 'pg';
 
@@ -30,7 +31,7 @@ const REDACT = `regexp_replace(body, '#[A-Za-z0-9_-]{20,}', '#(link removed afte
 interface Message {
   id: string; channel: 'sms' | 'email'; provider: 'twilio' | 'sendgrid' | 'smtp'; purpose: string; attempts: number;
   from_address: string; to_address: string; subject: string | null; body: string;
-  display_name: string | null; reply_to: string | null; messaging_service_sid: string | null;
+  customer_id: string | null; display_name: string | null; reply_to: string | null; messaging_service_sid: string | null;
 }
 type Creds = Map<string, { config: Record<string, unknown>; secret: string } | null>;
 
@@ -66,7 +67,7 @@ function claim(dealershipId: string) {
                     ORDER BY coalesce(scheduled_for, queued_at) LIMIT ${BATCH} FOR UPDATE SKIP LOCKED),
             claimed AS (UPDATE comm.message m SET status = 'sending', attempts = attempts + 1, scheduled_for = now()
                           FROM due WHERE m.id = due.id RETURNING m.*)
-       SELECT c.id, c.channel, c.provider, c.purpose, c.attempts, c.from_address, c.to_address, c.subject, c.body,
+       SELECT c.id, c.customer_id, c.channel, c.provider, c.purpose, c.attempts, c.from_address, c.to_address, c.subject, c.body,
               si.display_name, si.reply_to, si.twilio_messaging_service_sid AS messaging_service_sid
          FROM claimed c LEFT JOIN comm.sender_identity si ON si.id = c.sender_identity_id`);
     const creds: Creds = new Map();
@@ -84,6 +85,8 @@ function claim(dealershipId: string) {
 
 async function deliver(m: Message, creds: Creds): Promise<SendResult> {
   const c = creds.get(m.provider);
+  // a customer's reply comes back into the inbox when a reply domain is set up; else to the sender's own reply-to
+  const replyTo = (m.customer_id ? replyAddress(m.id, process.env.INBOUND_EMAIL_DOMAIN || undefined) : null) ?? m.reply_to;
   if (!c) return { ok: false, error: `${m.provider} isn't set up for this rooftop any more.`, retry: false };
   if (m.provider === 'twilio') {
     return sendTwilioSms(String(c.config.accountSid), c.secret, {
@@ -94,7 +97,7 @@ async function deliver(m: Message, creds: Creds): Promise<SendResult> {
   }
   if (m.provider === 'sendgrid') {
     return sendSendgridEmail(c.secret, {
-      to: m.to_address, from: { email: m.from_address, name: m.display_name }, replyTo: m.reply_to,
+      to: m.to_address, from: { email: m.from_address, name: m.display_name }, replyTo,
       subject: m.subject ?? '', text: m.body, messageId: m.id,
     });
   }
@@ -106,7 +109,7 @@ async function deliver(m: Message, creds: Creds): Promise<SendResult> {
   try {
     const info = await transport.sendMail({
       from: m.display_name ? { name: m.display_name, address: m.from_address } : m.from_address,
-      to: m.to_address, replyTo: m.reply_to ?? undefined, subject: m.subject ?? '', text: m.body,
+      to: m.to_address, replyTo: replyTo ?? undefined, subject: m.subject ?? '', text: m.body,
     });
     return { ok: true, providerMessageId: info.messageId, retry: false };
   } catch (err) {

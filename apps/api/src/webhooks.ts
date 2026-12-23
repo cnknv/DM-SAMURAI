@@ -6,14 +6,17 @@
 //   /webhooks/twilio/status   delivery updates for the texts we send (the worker asks Twilio for them per message)
 //   /webhooks/twilio/sms      incoming texts: STOP / START / HELP, and replies kept for the inbox
 //   /webhooks/sendgrid/events delivered, bounced, opened, spam report, unsubscribe
+//   /webhooks/sendgrid/inbound customers' email replies (Inbound Parse, checked with the server's SENDGRID_INBOUND_PUBLIC_KEY, or
+//                              /webhooks/sendgrid/inbound/<SENDGRID_INBOUND_SECRET> where the SendGrid plan can't sign them)
 // shortcut: the work is done inside the request (a few row updates, no outside calls: a HELP answer is only
 // queued); move it to a worker job if providers start timing out on us.
 import { createLocalCipher } from '@dmsamurai/shared/crypto';
 import { serverDefault } from '@dmsamurai/shared/providers';
 import {
-  keyword, laterStatus, sendgridOutcome, TWILIO_OPTED_OUT, twilioStatus, validSendgrid, validTwilio, type SendgridEvent,
+  emailAddress, htmlText, keyword, laterStatus, repliedMessageId, sendgridOutcome, stripQuoted, TWILIO_OPTED_OUT, twilioStatus,
+  validSendgrid, validTwilio, type SendgridEvent,
 } from '@dmsamurai/shared/webhooks';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { send } from './comm.js';
@@ -27,7 +30,7 @@ const EMPTY_TWIML = '<?xml version="1.0" encoding="UTF-8"?><Response></Response>
 /** The URL the provider signed: the address it was told to call (PUBLIC_URL), not what the proxy passed on. */
 const publicUrl = (req: FastifyRequest) => `${(process.env.PUBLIC_URL ?? '').replace(/\/$/, '')}${req.url}`;
 
-function dealershipFor(provider: 'twilio' | 'sendgrid', ids: { messageId?: string; providerMessageId?: string; toPhone?: string }) {
+function dealershipFor(provider: 'twilio' | 'sendgrid' | 'smtp', ids: { messageId?: string; providerMessageId?: string; toPhone?: string }) {
   return pool.query<{ id: string | null }>('SELECT comm.webhook_dealership($1, $2, $3, $4) AS id',
     [provider, ids.messageId && UUID.test(ids.messageId) ? ids.messageId : null, ids.providerMessageId || null, ids.toPhone || null])
     .then((r) => r.rows[0]!.id);
@@ -260,6 +263,74 @@ async function sendgridEvents(req: FastifyRequest, reply: FastifyReply) {
   return reply.code(anyValid || !events.length ? 200 : 403).send({ ok: anyValid });
 }
 
+/** The URL's secret is the server's SENDGRID_INBOUND_SECRET (32+ characters): weaker than a signature (anyone who sees the URL
+ *  can post), so it's for SendGrid accounts that can't sign Inbound Parse. */
+function secretMatches(given: string | undefined) {
+  const secret = Buffer.from(process.env.SENDGRID_INBOUND_SECRET ?? '');
+  const g = Buffer.from(given ?? '');
+  return secret.length >= 32 && g.length === secret.length && timingSafeEqual(g, secret);
+}
+
+// A customer's email reply. The reply domain's MX points at SendGrid, which posts each email here as a form (multipart),
+// signed like the event webhook. The To address (m-<message id>@INBOUND_EMAIL_DOMAIN) says which email it answers.
+async function sendgridInbound(req: FastifyRequest, reply: FastifyReply) {
+  const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.from('');
+  let form: FormData;
+  try {
+    form = await new Response(new Uint8Array(raw), { headers: { 'content-type': String(req.headers['content-type'] ?? '') } }).formData();
+  } catch {
+    return reply.code(400).send({ error: 'invalid_input' });
+  }
+  const field = (k: string) => { const v = form.get(k); return typeof v === 'string' ? v : ''; };
+  const json = <T>(k: string, fallback: T): T => { try { return JSON.parse(field(k)) as T; } catch { return fallback; } };
+  const valid = validSendgrid(process.env.SENDGRID_INBOUND_PUBLIC_KEY ?? '', raw,
+    req.headers['x-twilio-email-event-webhook-signature'] as string | undefined, req.headers['x-twilio-email-event-webhook-timestamp'] as string | undefined)
+    || secretMatches((req.params as { secret?: string }).secret);
+  const envelope = json<{ to?: string[]; from?: string }>('envelope', {});
+  const answers = repliedMessageId([...(envelope.to ?? []), field('to')], process.env.INBOUND_EMAIL_DOMAIN || undefined);
+  // the email it answers was sent through SendGrid or plain SMTP: either way the reply comes here
+  const d = answers ? (await dealershipFor('sendgrid', { messageId: answers })) ?? (await dealershipFor('smtp', { messageId: answers })) : null;
+  const headerId = /^message-id:\s*(\S+)/im.exec(field('headers'))?.[1];
+  const from = emailAddress(envelope.from || field('from'));
+  const files = Object.values(json<Record<string, { filename?: string }>>('attachment-info', {})).map((f) => f.filename ?? 'file');
+
+  const ok = await tx(d, async (db) => {
+    const fresh = await storeEvent(db, {
+      provider: 'sendgrid', eventId: `inbound:${headerId ?? createHash('sha256').update(raw).digest('hex')}`, providerMessageId: null,
+      messageId: valid && d ? answers : null, type: 'inbound', valid,
+      payload: { from, to: field('to'), subject: field('subject'), envelope, spam_score: field('spam_score'), spf: field('SPF'), dkim: field('dkim'), files },
+    });
+    if (!valid || !fresh || !d) return valid;
+    const { rows: [orig] } = await db.query<{ customer_id: string | null; sender_identity_id: string | null; to_address: string }>(
+      `SELECT customer_id, sender_identity_id, to_address FROM comm.message WHERE id = $1 AND channel = 'email'`, [answers]);
+    if (!orig) return valid;
+    const customerId = orig.customer_id ?? (await db.query<{ id: string }>(
+      `SELECT cp.customer_id AS id FROM master.customer_contact_point cp JOIN master.customer c ON c.id = cp.customer_id
+        WHERE cp.channel = 'email' AND lower(cp.value) = $1 ORDER BY c.created_at DESC LIMIT 1`, [from])).rows[0]?.id ?? null;
+    let body = stripQuoted(field('text') || htmlText(field('html'))) || '(no text)';
+    if (files.length) body += `\n\n(${files.length === 1 ? 'An attachment' : `${files.length} attachments`} not shown here: ${files.join(', ')})`;
+    const { rows: [msg] } = await db.query<{ id: string }>(
+      `INSERT INTO comm.message (dealership_id, channel, direction, provider, customer_id, sender_identity_id, from_address, to_address,
+                                 category, purpose, subject, body, status, sent_at, related_type, related_id)
+       VALUES (platform.current_dealership_id(), 'email', 'inbound', 'sendgrid', $1, $2, $3, $4, 'transactional', 'inbound', $5, $6, 'received', now(),
+               'comm_message', $7) RETURNING id`,
+      [customerId, orig.sender_identity_id, from || orig.to_address, field('to').slice(0, 500), field('subject').slice(0, 500) || null, body.slice(0, 20_000), answers]);
+    // its conversation (by the sending address the customer wrote back to), one more unread
+    const { rows: [conv] } = await db.query<{ id: string }>(
+      `INSERT INTO comm.conversation (dealership_id, channel, customer_id, customer_address, sender_identity_id, unread_count, last_message_at)
+       SELECT platform.current_dealership_id(), 'email', $1, $2, s, 1, now()
+         FROM coalesce($3::uuid, (SELECT default_email_sender_id FROM comm.settings WHERE dealership_id = platform.current_dealership_id())) s
+        WHERE s IS NOT NULL
+       ON CONFLICT (sender_identity_id, customer_address) DO UPDATE
+         SET unread_count = conversation.unread_count + 1, last_message_at = now(), status = 'open',
+             customer_id = coalesce(conversation.customer_id, EXCLUDED.customer_id)
+       RETURNING id`, [customerId, from || orig.to_address, orig.sender_identity_id]);
+    if (conv) await db.query('UPDATE comm.message SET conversation_id = $2 WHERE id = $1', [msg!.id, conv.id]);
+    return valid;
+  });
+  return reply.code(ok ? 200 : 403).send({ ok });
+}
+
 export function registerWebhookRoutes(app: FastifyInstance) {
   // its own scope: Twilio posts forms, and SendGrid's signature covers the raw JSON bytes, so neither is parsed the usual way
   void app.register(async (w) => {
@@ -269,5 +340,11 @@ export function registerWebhookRoutes(app: FastifyInstance) {
     w.post('/webhooks/twilio/status', twilioStatusUpdate);
     w.post('/webhooks/twilio/sms', twilioIncoming);
     w.post('/webhooks/sendgrid/events', sendgridEvents);
+    // the email itself, kept as bytes: the signature covers them (up to SendGrid's 30 MB)
+    if (w.hasContentTypeParser('multipart/form-data')) w.removeContentTypeParser('multipart/form-data');
+    w.addContentTypeParser('multipart/form-data', { parseAs: 'buffer', bodyLimit: 30 * 1024 * 1024 }, (_req, body, done) => done(null, body));
+    w.post('/webhooks/sendgrid/inbound', { bodyLimit: 30 * 1024 * 1024 }, sendgridInbound);
+    // logLevel warn: the request log line would write the secret in the URL to the logs
+    w.post('/webhooks/sendgrid/inbound/:secret', { bodyLimit: 30 * 1024 * 1024, logLevel: 'warn' }, sendgridInbound);
   });
 }

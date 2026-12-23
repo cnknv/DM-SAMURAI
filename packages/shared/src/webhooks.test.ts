@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { keyword, laterStatus, sendgridOutcome, twilioSignature, validSendgrid, validTwilio } from './webhooks';
+import {
+  emailAddress, htmlText, keyword, laterStatus, repliedMessageId, replyAddress, sendgridOutcome, stripQuoted, twilioSignature, validSendgrid, validTwilio,
+} from './webhooks';
 
 describe('Twilio signature', () => {
   const url = 'https://uat.example/webhooks/twilio/sms';
@@ -73,5 +75,33 @@ describe('sendgridOutcome', () => {
     expect(sendgridOutcome({ event: 'spamreport' })).toEqual({ status: 'spam_report', suppress: 'spam_report' });
     expect(sendgridOutcome({ event: 'group_unsubscribe' })).toEqual({ status: null, suppress: 'unsubscribe_link' });
     expect(sendgridOutcome({ event: 'processed' })).toEqual({ status: null, suppress: null });
+  });
+});
+
+describe('email replies', () => {
+  const id = '0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9';
+  it('builds and finds the reply address', () => {
+    expect(replyAddress(id, undefined)).toBeNull();
+    expect(replyAddress(id, 'Reply.Example.com')).toBe(`m-${id}@reply.example.com`);
+    expect(repliedMessageId(['someone@else.com', `"ZZ Motors" <m-${id.toUpperCase()}@reply.example.com>`], 'reply.example.com')).toBe(id);
+    expect(repliedMessageId([`m-${id}@replyXexample.com`], 'reply.example.com')).toBeNull(); // the dot is literal
+    expect(repliedMessageId([`m-${id}@reply.example.com`], undefined)).toBeNull();
+  });
+  it('reads addresses', () => {
+    expect(emailAddress('Cass Customer <Cass@Example.com>')).toBe('cass@example.com');
+    expect(emailAddress(' cass@example.com ')).toBe('cass@example.com');
+  });
+  it('keeps only the new part of a reply', () => {
+    expect(stripQuoted('Sounds good, see you at 3.\n\nOn Mon, Dec 21, 2026 at 3:00 PM ZZ Motors <m-x@reply.example.com> wrote:\n> Your visit is at 3 PM.'))
+      .toBe('Sounds good, see you at 3.');
+    expect(stripQuoted('Yes\r\n\r\nOn Mon, Dec 21, 2026 at 3:00 PM ZZ Motors <\r\nm-x@reply.example.com> wrote:\r\n> hi')).toBe('Yes');
+    expect(stripQuoted('Thanks!\n\nFrom: ZZ Motors <office@zz.com>\nSent: Monday, December 21, 2026 3:00 PM\nSubject: Visit')).toBe('Thanks!');
+    expect(stripQuoted('Ok\n-----Original Message-----\nold')).toBe('Ok');
+    expect(stripQuoted('Line one\n> a quote in the middle\nLine two')).toBe('Line one\n> a quote in the middle\nLine two');
+    expect(stripQuoted('> only a quote')).toBe('> only a quote'); // nothing new: keep it all rather than an empty message
+  });
+  it('turns HTML into text', () => {
+    expect(htmlText('<html><head><style>p{}</style></head><body><p>Hi &amp; thanks</p><div>See you<br>soon</div><blockquote class="gmail_quote">On Mon … wrote: old</blockquote></body></html>'))
+      .toBe('Hi & thanks\nSee you\nsoon');
   });
 });

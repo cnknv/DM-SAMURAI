@@ -72,3 +72,48 @@ export function sendgridOutcome(e: SendgridEvent): { status: string | null; supp
     default: return { status: null, suppress: null }; // processed, deferred, group_resubscribe
   }
 }
+
+// ---- Email replies (SendGrid Inbound Parse) ----
+// A customer email carries Reply-To m-<message id>@<INBOUND_EMAIL_DOMAIN>, so a reply finds its rooftop and customer.
+
+/** The Reply-To for a message, or null when replies aren't set up (no reply domain). */
+export const replyAddress = (messageId: string, domain: string | undefined) => (domain ? `m-${messageId}@${domain.toLowerCase()}` : null);
+
+/** The message id in the first of these addresses that is one of our reply addresses ("Name <m-…@domain>" works too). */
+export function repliedMessageId(addresses: string[], domain: string | undefined): string | null {
+  if (!domain) return null;
+  const re = new RegExp(`m-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})@${domain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i');
+  for (const a of addresses) {
+    const m = re.exec(a);
+    if (m) return m[1]!.toLowerCase();
+  }
+  return null;
+}
+
+/** "Name <x@y.com>" → "x@y.com" (lowercase); a bare address as is. */
+export const emailAddress = (v: string) => (/<([^>]+)>/.exec(v)?.[1] ?? v).trim().toLowerCase();
+
+/** The new part of a reply: everything before the quoted earlier message ("On … wrote:", "> " lines, Outlook's header block). */
+export function stripQuoted(text: string): string {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  let end = lines.length;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]!.trim(), two = `${l} ${lines[i + 1]?.trim() ?? ''}`;
+    if (/^On\b.*\bwrote:$/.test(l) || /^On\b.*\bwrote:$/.test(two) || /^El\b.*\bescribió:$/.test(l)
+      || /^-{2,}\s*Original Message\s*-{2,}$/i.test(l) || (/^From:\s/.test(l) && /^(Sent|Date):\s/.test(lines[i + 1]?.trim() ?? ''))
+      || (l.startsWith('>') && lines.slice(i).every((x) => !x.trim() || x.trim().startsWith('>')))) {
+      end = i;
+      break;
+    }
+  }
+  const kept = lines.slice(0, end).join('\n').trim();
+  return kept || text.trim();
+}
+
+/** Plain text from an HTML email (for replies sent without a text part), without the quoted earlier email. */
+export function htmlText(html: string): string {
+  return html.replace(/<(style|script|head|blockquote)\b[\s\S]*?<\/\1>/gi, '') // a blockquote is the quoted earlier email
+    .replace(/<br\s*\/?>|<\/(p|div|li|tr|h\d)>/gi, '\n').replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+    .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
