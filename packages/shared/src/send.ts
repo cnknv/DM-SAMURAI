@@ -76,7 +76,7 @@ export async function send(k: Kysely<DB>, dealershipId: string, r: SendRequest):
   let decision: ReturnType<typeof canSend>;
   if (!enabled || !credentials || !from) decision = { ok: false, reason: 'not_configured' };
   else {
-    const [suppressions, consents, recent] = await Promise.all([
+    const [suppressions, consents, recent, askedUs] = await Promise.all([
       k.selectFrom('comm.suppression').select('scope').where('channel', '=', r.channel).where('address', '=', to).where('lifted_at', 'is', null).execute(),
       customer
         ? k.selectFrom('master.customer_consent').distinctOn('consent_type').select(['consent_type', 'granted'])
@@ -87,12 +87,17 @@ export async function send(k: Kysely<DB>, dealershipId: string, r: SendRequest):
           .where('channel', '=', r.channel).where('to_address', '=', to).where('category', '=', 'collections')
           .where('status', 'not in', ['blocked', 'canceled', 'failed']).where('queued_at', '>', sql<Date>`now() - interval '7 days'`).executeTakeFirstOrThrow()
         : { n: '0' },
+      // someone who texted us first may get a reply typed by staff, saved as a lead or not
+      !customer && r.sentBy !== null && r.channel === 'sms'
+        ? k.selectFrom('comm.message').select('id').where('direction', '=', 'inbound').where('channel', '=', 'sms')
+          .where('from_address', '=', to).limit(1).executeTakeFirst()
+        : undefined,
     ]);
     decision = canSend({
       channel: r.channel, category, automated: r.sentBy === null,
       suppressedScopes: suppressions.map((s) => s.scope),
       consent: Object.fromEntries(consents.map((c) => [c.consent_type, c.granted])),
-      existingCustomer: !!customer,
+      existingCustomer: !!customer || !!askedUs,
       campaignApproved: sender?.a2p_campaign_status === 'approved',
       collectionsSentThisWeek: Number(recent.n),
       settings: {

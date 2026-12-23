@@ -49,6 +49,7 @@ async function signOut() {
         <RouterLink v-if="seesLoans" class="nav-link" :to="{ name: 'loans' }"><DsIcon name="loans" />Loans</RouterLink>
         <RouterLink class="nav-link" :to="{ name: 'leads' }"><DsIcon name="leads" />Leads</RouterLink>
         <RouterLink class="nav-link" :to="{ name: 'customers' }"><DsIcon name="customers" />Customers</RouterLink>
+        <RouterLink class="nav-link" :to="{ name: 'inbox' }"><DsIcon name="sms" />Inbox</RouterLink>
         <template v-if="isAdmin">
           <RouterLink class="nav-link" :to="{ name: 'rooftop' }" exact-active-class="active" active-class=""><DsIcon name="rooftop" />Rooftop</RouterLink>
           <!-- settings of the rooftop picked in the header -->

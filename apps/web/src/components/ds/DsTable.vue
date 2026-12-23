@@ -7,6 +7,8 @@ defineProps<{
   rows: Row[];
   rowKey: keyof Row;
   empty?: string;
+  /** the rowKey value of the row to highlight (the one open beside the table) */
+  selected?: unknown;
 }>();
 </script>
 
@@ -19,7 +21,8 @@ defineProps<{
         </tr>
       </thead>
       <tbody>
-        <tr v-for="row in rows" :key="String(row[rowKey])">
+        <tr v-for="row in rows" :key="String(row[rowKey])" :class="{ selected: selected !== undefined && row[rowKey] === selected }"
+          :aria-current="selected !== undefined && row[rowKey] === selected ? 'true' : undefined">
           <td v-for="c in columns" :key="c.key" :class="c.align && `text-${c.align}`">
             <slot :name="`cell-${c.key}`" :row="row">{{ row[c.key] }}</slot>
           </td>

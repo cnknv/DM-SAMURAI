@@ -93,7 +93,7 @@ async function load() {
   visitAt.value = '';
   if (isNew.value) {
     detail.value = null;
-    form.value = emptyCustomer();
+    form.value = { ...emptyCustomer(), phone: typeof route.query.phone === 'string' ? route.query.phone : '' }; // "Add as lead" from the inbox
     leadForm.value = { source: 'walk_in', inventoryUnitId: typeof route.query.unit === 'string' ? route.query.unit : '', appointmentAt: '' };
     try {
       const res = await api<{ rows: InventoryRow[] }>('/api/inventory?pageSize=100', { dealershipId: dealershipId.value });

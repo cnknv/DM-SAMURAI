@@ -20,6 +20,7 @@ import { registerIntegrationRoutes } from './integrations.js';
 import { registerFacebookRoutes } from './facebook.js';
 import { registerUserRoutes } from './users.js';
 import { registerVinRoutes } from './vin.js';
+import { registerInboxRoutes } from './inbox.js';
 import { registerWebhookRoutes } from './webhooks.js';
 import { HttpError, inDealership, requireSession } from './tenant.js';
 
@@ -91,6 +92,7 @@ registerRooftopRoutes(app);
 registerIntegrationRoutes(app);
 registerFacebookRoutes(app);
 registerWebhookRoutes(app);
+registerInboxRoutes(app);
 registerPaperworkRoutes(app);
 await registerPhotoRoutes(app);
 

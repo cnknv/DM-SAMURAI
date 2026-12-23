@@ -241,6 +241,15 @@ $light-surface: #FAF6F7;
   .card { --card-cap-bg: var(--primary-bg); --card-cap-color: var(--primary-contrast); }
   .card-header { --heading-color: inherit; }
 
+  // ---- Inbox: message bubbles (theirs left, ours right) and the unread dot ----
+  .inbox-thread { max-height: 60vh; overflow-y: auto; }
+  .inbox-msg { max-width: 85%; }
+  .inbox-msg.outbound { margin-left: auto; text-align: end; }
+  .inbox-bubble { padding: .5rem .75rem; margin: .25rem 0; text-align: start; background: var(--bg-2); border: 1px solid var(--border-color); }
+  .inbox-msg.outbound .inbox-bubble { background: var(--primary-bg-subtle); border-color: var(--primary-border); }
+  .inbox-dot { flex: none; width: .625rem; height: .625rem; border-radius: 50%; background: var(--border-color); }
+  .inbox-dot.unread { background: var(--primary-bg); }
+
   // ---- Cards: cut bottom-right corner ----
   .card-cut { clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--dms-chamfer-md)), calc(100% - var(--dms-chamfer-md)) 100%, 0 100%); }
 

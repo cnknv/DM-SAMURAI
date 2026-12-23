@@ -8,6 +8,7 @@ import PaperworkView from './views/rooftops/PaperworkView.vue';
 import RooftopView from './views/rooftops/RooftopView.vue';
 import UsersView from './views/admin/UsersView.vue';
 import CustomersView from './views/customers/CustomersView.vue';
+import InboxView from './views/inbox/InboxView.vue';
 import CustomerView from './views/customers/CustomerView.vue';
 import DealsView from './views/deals/DealsView.vue';
 import DealView from './views/deals/DealView.vue';
@@ -48,6 +49,7 @@ export const router = createRouter({
     { path: '/leads', name: 'leads', component: CustomersView, meta: { title: 'Leads' } },
     { path: '/leads/new', name: 'lead-add', component: CustomerView, meta: { title: 'Add lead' } },
     { path: '/leads/:id', name: 'lead', component: CustomerView, meta: { title: 'Lead' } },
+    { path: '/inbox', name: 'inbox', component: InboxView, meta: { title: 'Inbox' } },
     { path: '/deals', name: 'deals', component: DealsView, meta: { title: 'Deals' } },
     { path: '/deals/new', name: 'deal-add', component: NewDealView, meta: { title: 'Start a deal' } },
     { path: '/deals/:id', name: 'deal', component: DealView, meta: { title: 'Deal' } },
