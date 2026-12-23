@@ -104,7 +104,9 @@ get "/api/inbox/thread?customerId=$CU"; check "Cass's conversation, oldest first
 get "/api/inbox/thread?number=%2B15125550382"; check "the stranger's conversation" "$(grep -o '"body":"[^"]*"' <<<"$R")" '"body":"Is the Civic still for sale?"'
 get "/api/inbox/thread"; check "who is required" "$(code)" "[400]"
 
+get /api/inbox/unread; check "menu badge: 2 unread" "$R" '{"unread":2} [200]'
 post "{\"customerId\":\"$CU\"}" /api/inbox/read; check "open Cass's conversation" "$(code)" "[200]"
+get /api/inbox/unread; check "menu badge after opening Cass's: 1" "$R" '{"unread":1} [200]'
 get /api/inbox; check "Cass is read, the stranger isn't" "$(grep -o '"unread":[0-9]*' <<<"$R" | paste -sd, -)" '"unread":1,"unread":0'
 
 # replies

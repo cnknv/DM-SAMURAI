@@ -27,6 +27,7 @@ DELETE FROM master.vehicle WHERE vin LIKE 'ZZT%';
 DELETE FROM platform.document_counter WHERE dealership_id = '$D';
 DELETE FROM platform.password_link WHERE user_id IN (SELECT id FROM platform.app_user WHERE organization_id = '$ORG');
 DELETE FROM platform.user_role WHERE dealership_id = '$D';
+DELETE FROM platform.audit_log WHERE dealership_id = '$D' OR user_id IN (SELECT id FROM platform.app_user WHERE organization_id = '$ORG');
 DELETE FROM platform.app_user WHERE organization_id = '$ORG';
 DELETE FROM platform.dealership WHERE id = '$D';
 DELETE FROM platform.organization WHERE id = '$ORG';
@@ -91,6 +92,18 @@ ONE="{\"ids\":[\"$P2\"]}"; BOTH="{\"ids\":[\"$P2\",\"$P1\"]}"
 c -b $CJ -H "$H" -X POST -H "$J" -d "$ONE" $B/api/inventory/$U/photos/order >/dev/null; echo "14 reorder, missing a photo:  $R"
 c -b $CJ -H "$H" -X POST -H "$J" -d "$BOTH" $B/api/inventory/$U/photos/order >/dev/null; echo "15 reorder:                   $R"
 echo "16 main photo + count:        $($PSQL -c "SELECT CASE WHEN main_photo_id = '$P2' THEN 'png is main' ELSE 'WRONG' END || ', photos_count ' || photos_count FROM sales.v_inventory_list WHERE id = '$U'")"
+# listing export: the car's row in vehicles.csv and its photos, in display order
+EX="{\"ids\":[\"$U\"]}"
+echo "16b export:                   $(curl -sk -b $CJ -H "$H" -X POST -H "$J" -d "$EX" -o $W/export.zip -w '%{http_code} %{content_type}' $B/api/inventory/export)"
+echo "16c export files:             $(unzip -Z1 $W/export.zip | tr '\n' ' ')"
+echo "16d csv header:               $(unzip -p $W/export.zip vehicles.csv | sed -n 1p | cut -d, -f1-8)"
+echo "16e csv row:                  $(unzip -p $W/export.zip vehicles.csv | sed -n 2p | cut -d, -f1-9)"
+echo "16f csv photos:               $(unzip -p $W/export.zip vehicles.csv | grep -o '[0-9]*,[0-9]*-01.jpg|[0-9]*-02.jpg')"
+echo "16g photo 1 is a jpeg:        $(unzip -p $W/export.zip "$(unzip -Z1 $W/export.zip | grep -- '-01.jpg')" | head -c 3 | od -An -tx1 | tr -d ' ')"
+echo "16h technician exports:       $(c -b $CJ2 -H "$H" -X POST -H "$J" -d "$EX" $B/api/inventory/export)"
+echo "16i unknown car:              $(c -b $CJ -H "$H" -X POST -H "$J" -d '{"ids":["00000000-0000-0000-0000-00000000dead"]}' $B/api/inventory/export)"
+MANY=$(printf '"%s",' $(for i in $(seq 51); do printf '00000000-0000-0000-0000-%012d ' $i; done) | sed 's/,$//')
+echo "16j 51 cars:                  $(c -b $CJ -H "$H" -X POST -H "$J" -d "{\"ids\":[$MANY]}" $B/api/inventory/export | grep -o '\[[0-9]*\]$')"
 echo "17 technician deletes:        $(c -b $CJ2 -H "$H" -X POST -H "$J" -d '{}' $B/api/inventory/$U/photos/$P1/delete)"
 echo "18 owner deletes:             $(c -b $CJ -H "$H" -X POST -H "$J" -d '{}' $B/api/inventory/$U/photos/$P1/delete)"
 echo "19 files after delete:        $(docker compose exec -T app sh -c "ls /app/data/uploads/photos/$D/$U | tr '\n' ' '")"

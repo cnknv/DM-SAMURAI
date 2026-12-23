@@ -18,6 +18,7 @@ import DsSelect from '../../components/ds/DsSelect.vue';
 import DsTable from '../../components/ds/DsTable.vue';
 import { formatMoment } from '../../format';
 import AppShell from '../../layouts/AppShell.vue';
+import { refreshUnread } from '../../inbox-unread';
 import { dealershipId } from '../../session';
 import { LEAD_SOURCES, LEAD_STATUS } from '../customers/customer';
 import { vehicleName } from '../inventory/inventory';
@@ -136,6 +137,7 @@ async function loadThread(markRead: boolean) {
     if (markRead && openRow.value?.unread) {
       await api('/api/inbox/read', { body: w, dealershipId: dealershipId.value });
       void loadList();
+      void refreshUnread();
     }
   } catch {
     threadError.value = "Couldn't load this conversation. Try again.";
@@ -196,6 +198,7 @@ onMounted(() => {
     if (document.visibilityState !== 'visible') return;
     void loadList();
     void loadThread(true);
+    void refreshUnread();
   }, 15_000);
 });
 onBeforeUnmount(() => { clearInterval(timer); clearTimeout(typing); });

@@ -117,6 +117,12 @@ export function registerInboxRoutes(app: FastifyInstance) {
     };
   });
 
+  // the menu badge: everything unread at the rooftop
+  app.get('/api/inbox/unread', (req) => inDealership(req, async (db) => {
+    const { rows: [r] } = await db.query<{ n: number }>('SELECT coalesce(sum(unread_count), 0)::int AS n FROM comm.conversation WHERE unread_count > 0');
+    return { unread: r!.n };
+  }));
+
   app.get('/api/inbox/thread', async (req, reply) => {
     const parsed = Who.safeParse(req.query);
     if (!parsed.success) return badInput(reply, parsed.error);

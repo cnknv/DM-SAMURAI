@@ -3,12 +3,12 @@
 withDefaults(
   defineProps<{
     theme?: 'primary' | 'secondary' | 'success' | 'warning' | 'danger' | 'info';
-    variant?: 'subtle' | 'outline';
+    variant?: 'subtle' | 'outline' | 'solid';
   }>(),
   { theme: 'secondary', variant: 'subtle' },
 );
 </script>
 
 <template>
-  <span class="badge" :class="[`badge-${variant}`, `theme-${theme}`]"><slot /></span>
+  <span class="badge" :class="[variant !== 'solid' && `badge-${variant}`, `theme-${theme}`]"><slot /></span>
 </template>

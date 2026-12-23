@@ -8,6 +8,7 @@ import ImportCsvModal, { type ImportField } from '../../components/ImportCsvModa
 import DsAlert from '../../components/ds/DsAlert.vue';
 import DsBadge from '../../components/ds/DsBadge.vue';
 import DsButton from '../../components/ds/DsButton.vue';
+import DsCheckbox from '../../components/ds/DsCheckbox.vue';
 import DsChip from '../../components/ds/DsChip.vue';
 import DsKpi from '../../components/ds/DsKpi.vue';
 import DsSearch from '../../components/ds/DsSearch.vue';
@@ -85,17 +86,21 @@ const kpis = ref<Kpis | null>(null);
 const error = ref('');
 const loading = ref(false);
 
+// a page change fetches only that page: the figures above and the ticked cars stay as they are
+let kpisFor = '';
 async function load() {
   if (!dealershipId.value) return;
   loading.value = true;
   error.value = '';
   const params = new URLSearchParams({ status: status.value, sort: sort.value, page: String(page.value) });
   if (route.query.q) params.set('q', String(route.query.q));
+  const id = dealershipId.value;
   try {
-    [data.value, kpis.value] = await Promise.all([
-      api<Page>(`/api/inventory?${params}`, { dealershipId: dealershipId.value }),
-      api<Kpis>('/api/inventory/kpis', { dealershipId: dealershipId.value }),
+    const [rows, k] = await Promise.all([
+      api<Page>(`/api/inventory?${params}`, { dealershipId: id }),
+      kpisFor === id ? kpis.value : api<Kpis>('/api/inventory/kpis', { dealershipId: id }),
     ]);
+    [data.value, kpis.value, kpisFor] = [rows, k, id];
   } catch (err) {
     error.value = err instanceof ApiError && err.code === 'two_factor_required'
       ? 'Turn on two-factor sign-in to open inventory (account menu → Two-factor sign-in).'
@@ -105,8 +110,50 @@ async function load() {
   }
 }
 watch(() => [route.query, dealershipId.value], load, { immediate: true });
+watch(dealershipId, () => { kpisFor = ''; picked.value = new Map(); });
+// after adding cars: the figures change too
+function reloadAll() { kpisFor = ''; void load(); }
+
+// cars ticked for export, kept across pages and filters (id → stock #, for the summary)
+const picked = ref(new Map<string, string>());
+const pageRows = computed(() => data.value?.rows ?? []);
+const pagePicked = computed(() => pageRows.value.filter((r) => picked.value.has(r.id)).length);
+function pick(row: InventoryRow, on: boolean) {
+  const next = new Map(picked.value);
+  if (on) next.set(row.id, row.stock_number); else next.delete(row.id);
+  picked.value = next;
+}
+function pickPage(on: boolean) {
+  const next = new Map(picked.value);
+  for (const r of pageRows.value) if (on) next.set(r.id, r.stock_number); else next.delete(r.id);
+  picked.value = next;
+}
+const MAX_EXPORT = 50; // the API's limit per file
+const exporting = ref(false);
+const exportError = ref('');
+async function exportPicked() {
+  exporting.value = true;
+  exportError.value = '';
+  try {
+    const res = await fetch('/api/inventory/export', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-dealership-id': dealershipId.value! },
+      body: JSON.stringify({ ids: [...picked.value.keys()] }),
+    });
+    if (!res.ok) throw new Error(String(res.status));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(await res.blob());
+    a.download = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? 'inventory-export.zip';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  } catch {
+    exportError.value = "Couldn't make the export. Try again, or pick fewer cars.";
+  } finally {
+    exporting.value = false;
+  }
+}
 
 const columns = computed(() => [
+  { key: 'pick', label: 'Pick' },
   { key: 'stock_number', label: 'Stock' },
   { key: 'vehicle', label: 'Vehicle' },
   { key: 'vin', label: 'VIN' },
@@ -121,6 +168,12 @@ const columns = computed(() => [
 ]);
 
 const lastPage = computed(() => (data.value ? Math.max(1, Math.ceil(data.value.total / data.value.pageSize)) : 1));
+// page numbers around the current one: 1 … 4 5 [6] 7 8 … 20
+const pageNumbers = computed(() => {
+  const last = lastPage.value, p = page.value;
+  const keep = [...new Set([1, last, ...[p - 2, p - 1, p, p + 1, p + 2].filter((n) => n >= 1 && n <= last)])].sort((x, y) => x - y);
+  return keep.flatMap((n, i) => (i && n - keep[i - 1]! > 1 ? ['…', n] : [n]));
+});
 const range = computed(() => {
   if (!data.value?.total) return '';
   const from = (data.value.page - 1) * data.value.pageSize + 1;
@@ -174,9 +227,24 @@ const daysSupply = computed(() => {
       </div>
     </div>
 
+    <div v-if="picked.size" class="d-flex flex-wrap align-items-center gap-3 mb-3" role="status">
+      <span class="fw-semibold">{{ picked.size }} {{ picked.size === 1 ? 'car' : 'cars' }} picked</span>
+      <DsButton icon="download" :loading="exporting" :disabled="picked.size > MAX_EXPORT" @click="exportPicked">Export CSV + photos</DsButton>
+      <DsButton variant="text" theme="secondary" @click="picked = new Map()">Clear</DsButton>
+      <span v-if="picked.size > MAX_EXPORT" class="small fg-danger">Up to {{ MAX_EXPORT }} cars per export: untick {{ picked.size - MAX_EXPORT }}.</span>
+      <span v-else class="small fg-3">A .zip with vehicles.csv and each car's photos, to upload to CarGurus, Carfax and other sites.</span>
+    </div>
+    <DsAlert v-if="exportError">{{ exportError }}</DsAlert>
     <DsAlert v-if="error">{{ error }}</DsAlert>
 
     <DsTable v-else :columns="columns" :rows="data?.rows ?? []" row-key="id" :empty="loading ? 'Loading…' : 'No vehicles match.'">
+      <template #head-pick>
+        <DsCheckbox :model-value="!!pageRows.length && pagePicked === pageRows.length" :indeterminate="pagePicked > 0 && pagePicked < pageRows.length"
+          label="Pick every car on this page" hide-label @update:model-value="pickPage" />
+      </template>
+      <template #cell-pick="{ row }">
+        <DsCheckbox :model-value="picked.has(row.id)" :label="`Pick ${row.stock_number}`" hide-label @update:model-value="pick(row, $event)" />
+      </template>
       <template #cell-stock_number="{ row }">
         <RouterLink class="id" :to="{ name: 'inventory-unit', params: { id: row.id } }">{{ row.stock_number }}</RouterLink>
       </template>
@@ -211,12 +279,17 @@ const daysSupply = computed(() => {
       </template>
     </DsTable>
 
-    <div v-if="data && data.total > data.pageSize" class="d-flex justify-content-end align-items-center gap-3 mt-4">
-      <span class="small fg-3">{{ range }}</span>
-      <DsButton variant="outline" theme="secondary" size="sm" :disabled="page <= 1" @click="setQuery({ page: String(page - 1) })">Previous</DsButton>
-      <DsButton variant="outline" theme="secondary" size="sm" :disabled="page >= lastPage" @click="setQuery({ page: String(page + 1) })">Next</DsButton>
-    </div>
-    <ImportCsvModal v-model="importOpen" title="Add multiple vehicles" noun="vehicles" file-name="vehicles-template" :fields="IMPORT_FIELDS" :save="importCar" @done="load">
+    <nav v-if="data && data.total > data.pageSize" class="d-flex flex-wrap justify-content-end align-items-center gap-2 mt-4" aria-label="Pages">
+      <span class="small fg-3 me-2">{{ range }}</span>
+      <DsButton variant="outline" theme="secondary" size="sm" :disabled="page <= 1" @click="setQuery({ page: String(page - 1) })">‹ Previous</DsButton>
+      <template v-for="(n, i) in pageNumbers" :key="i">
+        <span v-if="n === '…'" class="fg-3" aria-hidden="true">…</span>
+        <DsButton v-else :variant="n === page ? 'solid' : 'outline'" theme="secondary" size="sm" :aria-current="n === page ? 'page' : undefined"
+          @click="setQuery({ page: n === 1 ? undefined : String(n) })">{{ n }}</DsButton>
+      </template>
+      <DsButton variant="outline" theme="secondary" size="sm" :disabled="page >= lastPage" @click="setQuery({ page: String(page + 1) })">Next ›</DsButton>
+    </nav>
+    <ImportCsvModal v-model="importOpen" title="Add multiple vehicles" noun="vehicles" file-name="vehicles-template" :fields="IMPORT_FIELDS" :save="importCar" @done="reloadAll">
       <ul class="ps-4 mb-0">
         <li>Dates: 2026-12-01 or 12/1/2026. Money: plain numbers; $ and commas are fine.</li>
         <li>Stock #: leave it blank to number the car automatically.</li>

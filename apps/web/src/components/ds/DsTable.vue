@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Plain table for short lists. Long, server-paged lists get DsDataTable (TanStack Table) later.
-     Cells render row[key]; override one with a `#cell-<key>="{ row }"` slot. -->
+     Cells render row[key]; override one with a `#cell-<key>="{ row }"` slot, a header cell with `#head-<key>`. -->
 <script setup lang="ts" generic="Row extends Record<string, unknown>">
 defineProps<{
   columns: { key: string; label: string; align?: 'end' }[];
@@ -17,7 +17,7 @@ defineProps<{
     <table class="table table-hover mb-0">
       <thead>
         <tr>
-          <th v-for="c in columns" :key="c.key" scope="col" :class="c.align && `text-${c.align}`">{{ c.label }}</th>
+          <th v-for="c in columns" :key="c.key" scope="col" :class="c.align && `text-${c.align}`"><slot :name="`head-${c.key}`">{{ c.label }}</slot></th>
         </tr>
       </thead>
       <tbody>

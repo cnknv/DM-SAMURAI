@@ -3,6 +3,7 @@
 // Meta has no API for posting to Marketplace or to a personal profile, so nothing here logs in to Facebook:
 // - the feed is a CSV at a secret link that Meta fetches on its own schedule (automotive inventory ads);
 // - the helper gives a salesperson the listing text and JPEG photos to post by hand from their own profile.
+// Also the listing export: picked cars as a CSV plus their photos in one .zip, to upload to CarGurus, Carfax and other sites by hand.
 // The public routes show only what the dealer advertises: available retail cars, their price and photos.
 import { randomBytes } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
@@ -22,6 +23,8 @@ import { zip } from './zip.js';
 const UUID = z.guid();
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const MAX_IMAGES = 20; // Meta's limit per vehicle
+// shortcut: the export .zip is built in memory (up to 50 cars x 20 photos); stream it if dealers need bigger exports
+const MAX_EXPORT = 50;
 const HELPER_ROLES = ['owner', 'manager', 'office', 'sales'];
 const newToken = () => randomBytes(32).toString('base64url');
 const base = () => process.env.PUBLIC_URL?.replace(/\/$/, '');
@@ -239,6 +242,53 @@ export function registerFacebookRoutes(app: FastifyInstance) {
       }));
       return reply.type('application/zip').header('content-disposition', `attachment; filename="${stock}-photos.zip"`)
         .send(zip(entries.flatMap((e) => (e ? [e] : []))));
+    });
+  });
+
+  // listing export: the picked cars (any status) as vehicles.csv + photos/<stock>-01.jpg …, for listing sites' upload pages
+  app.post('/api/inventory/export', async (req, reply) => {
+    const parsed = z.object({ ids: z.array(UUID).min(1).max(MAX_EXPORT) }).safeParse(req.body);
+    if (!parsed.success) return badInput(reply, parsed.error);
+    const ids = [...new Set(parsed.data.ids)];
+    return inDealership(req, async (db, staff) => {
+      requireHelperRole(staff);
+      const [f, d] = await Promise.all([feedRow(db), dealer(db)]);
+      const { rows: cars } = await db.query<Car>(
+        `SELECT iu.id, iu.stock_number, iu.list_price, iu.odometer_in, iu.status, iu.received_date::text,
+                v.vin, v.model_year, v.make, v.model, v.trim, v.body_style, v.exterior_color, v.interior_color,
+                v.engine, v.transmission, v.drivetrain, v.fuel_type, v.title_brand,
+                coalesce((SELECT array_agg(p.id ORDER BY p.sort_order, p.created_at) FROM sales.inventory_photo p
+                           WHERE p.inventory_unit_id = iu.id), '{}') AS photos
+           FROM sales.inventory_unit iu JOIN master.vehicle v ON v.id = iu.vehicle_id
+          WHERE iu.id = ANY($1::uuid[]) ORDER BY iu.stock_number`, [ids]);
+      if (cars.length !== ids.length) throw new HttpError(404, 'not_found'); // another rooftop's car, or deleted
+      const photos: { name: string; data: Buffer }[] = [];
+      const rows: string[] = [];
+      for (const c of cars) {
+        const stock = c.stock_number.replace(/[^A-Za-z0-9_-]/g, '') || c.vin;
+        const names: string[] = [];
+        // one car at a time: a few dozen photos in memory, not hundreds
+        for (const [i, id] of c.photos.slice(0, MAX_IMAGES).entries()) {
+          const data = await files.get(photoKey(staff.dealershipId, c.id, id));
+          if (!data) continue;
+          const name = `photos/${stock}-${String(i + 1).padStart(2, '0')}.jpg`;
+          photos.push({ name, data: await toJpeg(data) });
+          names.push(name.slice('photos/'.length));
+        }
+        rows.push(csvRow([
+          c.stock_number, c.vin, c.model_year, c.make, c.model, c.trim, c.odometer_in, c.list_price, 'Used',
+          bodyStyleLabel(c.body_style), c.exterior_color, c.interior_color, c.engine, transmission(c.transmission) || null,
+          drivetrain(c.drivetrain) || null, fuelType(c.fuel_type) || null, c.title_brand, listingTitle(c), listingDescription(c, f?.footer),
+          names.length, names.join('|'), d.name, d.phone, d.city, d.state, d.postal_code,
+        ]));
+      }
+      const header = ['Stock Number', 'VIN', 'Year', 'Make', 'Model', 'Trim', 'Mileage', 'Price', 'Condition', 'Body Style',
+        'Exterior Color', 'Interior Color', 'Engine', 'Transmission', 'Drivetrain', 'Fuel Type', 'Title', 'Listing Title', 'Description',
+        'Photo Count', 'Photo Files', 'Dealer Name', 'Dealer Phone', 'Dealer City', 'Dealer State', 'Dealer ZIP'];
+      const csv = Buffer.from(`\uFEFF${[csvRow(header), ...rows].join('\r\n')}\r\n`, 'utf8'); // the BOM: Excel then reads it as UTF-8
+      const day = new Date().toISOString().slice(0, 10);
+      return reply.type('application/zip').header('content-disposition', `attachment; filename="inventory-export-${day}.zip"`)
+        .send(zip([{ name: 'vehicles.csv', data: csv }, ...photos]));
     });
   });
 

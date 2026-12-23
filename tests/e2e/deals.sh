@@ -25,6 +25,8 @@ DELETE FROM sales.inventory_cost_entry WHERE inventory_unit_id IN (SELECT id FRO
 DELETE FROM sales.inventory_price_history WHERE inventory_unit_id IN (SELECT id FROM sales.inventory_unit WHERE dealership_id = '$D');
 DELETE FROM sales.inventory_unit WHERE dealership_id = '$D';
 DELETE FROM sales.vehicle_acquisition WHERE dealership_id = '$D';
+DELETE FROM sales.lead_interest WHERE dealership_id = '$D';
+DELETE FROM sales.lead WHERE dealership_id = '$D';
 DELETE FROM master.customer WHERE dealership_id = '$D';
 DELETE FROM master.vehicle WHERE vin LIKE 'ZZT%';
 DELETE FROM sales.lender WHERE organization_id = '$ORG';
@@ -33,6 +35,8 @@ DELETE FROM platform.audit_log WHERE dealership_id IN (SELECT id FROM platform.d
 DELETE FROM platform.password_link WHERE user_id IN (SELECT id FROM platform.app_user WHERE organization_id = '$ORG');
 DELETE FROM platform.user_role WHERE dealership_id IN (SELECT id FROM platform.dealership WHERE organization_id = '$ORG');
 DELETE FROM platform.app_user WHERE organization_id = '$ORG';
+DELETE FROM comm.message WHERE dealership_id IN (SELECT id FROM platform.dealership WHERE organization_id = '$ORG');
+DELETE FROM comm.settings WHERE dealership_id IN (SELECT id FROM platform.dealership WHERE organization_id = '$ORG');
 DELETE FROM platform.dealership WHERE organization_id = '$ORG';
 DELETE FROM platform.organization WHERE id = '$ORG';
 SQL

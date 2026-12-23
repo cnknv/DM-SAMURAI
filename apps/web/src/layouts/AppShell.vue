@@ -1,14 +1,16 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Signed-in screens: the design system's app-shell (inventory.html) plus a top header with the user menu. -->
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { authClient } from '../auth-client';
 import DsAvatar from '../components/ds/DsAvatar.vue';
+import DsBadge from '../components/ds/DsBadge.vue';
 import DsDropdown from '../components/ds/DsDropdown.vue';
 import DsDropdownItem from '../components/ds/DsDropdownItem.vue';
 import DsIcon from '../components/ds/DsIcon.vue';
 import DsSelect from '../components/ds/DsSelect.vue';
+import { refreshUnread, unread } from '../inbox-unread';
 import { logoMark } from '../logos';
 import { dealershipId, isAdmin, isOwner, me, myRoles } from '../session';
 import { theme } from '../theme';
@@ -31,6 +33,15 @@ async function switchRooftop(id: string) {
   else if ((route.meta.ownersOnly && !isOwner.value) || (route.meta.adminsOnly && !isAdmin.value)) await router.push({ name: 'home' });
 }
 
+// the Inbox badge: checked on every page, again every 30 s while the tab is visible, and when the rooftop changes
+let unreadTimer: ReturnType<typeof setInterval> | undefined;
+onMounted(() => {
+  void refreshUnread();
+  unreadTimer = setInterval(() => { if (document.visibilityState === 'visible') void refreshUnread(); }, 30_000);
+});
+onBeforeUnmount(() => clearInterval(unreadTimer));
+watch(dealershipId, () => void refreshUnread());
+
 async function signOut() {
   await authClient.signOut();
   me.value = null;
@@ -49,7 +60,10 @@ async function signOut() {
         <RouterLink v-if="seesLoans" class="nav-link" :to="{ name: 'loans' }"><DsIcon name="loans" />Loans</RouterLink>
         <RouterLink class="nav-link" :to="{ name: 'leads' }"><DsIcon name="leads" />Leads</RouterLink>
         <RouterLink class="nav-link" :to="{ name: 'customers' }"><DsIcon name="customers" />Customers</RouterLink>
-        <RouterLink class="nav-link" :to="{ name: 'inbox' }"><DsIcon name="sms" />Inbox</RouterLink>
+        <RouterLink class="nav-link" :to="{ name: 'inbox' }">
+          <DsIcon name="sms" />Inbox
+          <DsBadge v-if="unread" theme="primary" variant="solid" class="ms-auto">{{ unread > 99 ? '99+' : unread }}<span class="visually-hidden"> unread</span></DsBadge>
+        </RouterLink>
         <template v-if="isAdmin">
           <RouterLink class="nav-link" :to="{ name: 'rooftop' }" exact-active-class="active" active-class=""><DsIcon name="rooftop" />Rooftop</RouterLink>
           <!-- settings of the rooftop picked in the header -->
