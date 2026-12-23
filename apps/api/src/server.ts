@@ -20,6 +20,7 @@ import { registerIntegrationRoutes } from './integrations.js';
 import { registerFacebookRoutes } from './facebook.js';
 import { registerUserRoutes } from './users.js';
 import { registerVinRoutes } from './vin.js';
+import { registerWebhookRoutes } from './webhooks.js';
 import { HttpError, inDealership, requireSession } from './tenant.js';
 
 createLocalCipher(); // refuse to start without a valid DS_MASTER_KEY
@@ -53,7 +54,7 @@ const extensionUrl = /^https:\/\//.test(process.env.DS_EXTENSION_URL ?? '') ? pr
 app.get('/api/meta', async () => ({ sourceUrl, extensionUrl }));
 
 app.setErrorHandler((err, _req, reply) => {
-  if (err instanceof HttpError) return reply.code(err.status).send({ error: err.code });
+  if (err instanceof HttpError) return reply.code(err.status).send({ error: err.code, ...(err.issues && { issues: err.issues }) });
   app.log.error({ err }, 'request failed');
   const status = (err as { statusCode?: number }).statusCode ?? 500;
   return reply.code(status).send({ error: status < 500 ? (err as Error).message : 'internal_error' });
@@ -89,6 +90,7 @@ registerLoanRoutes(app);
 registerRooftopRoutes(app);
 registerIntegrationRoutes(app);
 registerFacebookRoutes(app);
+registerWebhookRoutes(app);
 registerPaperworkRoutes(app);
 await registerPhotoRoutes(app);
 

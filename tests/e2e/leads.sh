@@ -30,6 +30,7 @@ DELETE FROM platform.audit_log WHERE dealership_id IN ('$D', '$D2');
 DELETE FROM platform.password_link WHERE user_id = '$SAL';
 DELETE FROM platform.user_role WHERE user_id = '$SAL';
 DELETE FROM platform.app_user WHERE organization_id = '$ORG';
+DELETE FROM comm.settings WHERE dealership_id IN ('$D', '$D2');
 DELETE FROM platform.dealership WHERE organization_id = '$ORG';
 DELETE FROM platform.organization WHERE id = '$ORG';
 SQL
@@ -70,6 +71,11 @@ post "$(person Cat 03 walk_in)" /api/leads; CAT=$(id)
 post "$(person Dan 04 facebook)" /api/leads; DAN=$(id)
 post "$(person Eve 05 walk_in ",\"inventoryUnitId\":\"$OTHER\"")" /api/leads; check "car from another rooftop refused" "$(code)" "[400]"
 post '{"customer":{"firstName":"Fay","lastName":"Test"},"lead":{"source":"carrier_pigeon"}}' /api/leads; check "unknown source refused" "$(code)" "[400]"
+# a phone or email belongs to one person per rooftop
+post "$(person Gus 01 walk_in)" /api/leads; check "Ann's phone on someone else refused" "$(code)" "[400]"
+check "it says who has it" "$(grep -o '"path":"phone","message":"already used by Ann Test (C[0-9]*)"' <<<"$R" | wc -l | tr -d ' ')" "1"
+post '{"firstName":"Ann","lastName":"Test","phone":"512-555-0101","email":"ann@e2e-leads.example"}' /api/customers/$ANN; check "Ann keeps her own phone and adds an email" "$(code)" "[200]"
+post '{"firstName":"Hal","lastName":"Test","email":"ANN@e2e-leads.example"}' /api/customers/$DAN; check "Ann's email on Dan refused (any case)" "$(code)" "[400]"
 
 get "/api/customers?kind=lead"; check "all new people are leads" "$(names)" "Ann Test,Ben Test,Cat Test,Dan Test"
 get "/api/customers?kind=customer"; check "no customers yet" "$(names)" ""
@@ -98,6 +104,7 @@ get "/api/customers?kind=lead"; check "scheduled-not-visited and lost stay leads
 get "/api/customers?q=Test"; check "buyer search finds everyone" "$(names)" "Ann Test,Ben Test,Cat Test,Dan Test"
 get "/api/customers/$BEN"; check "customer flag on the person" "$(grep -o '"isCustomer":true' <<<"$R")" '"isCustomer":true'
 get "/api/customers?kind=lead" "x-dealership-id: $D2"; check "other rooftop sees none of them" "$(names)" ""
+post "$(person Gus 01 walk_in)" /api/leads "x-dealership-id: $D2"; check "the same phone at another rooftop is fine" "$(code)" "[200]"
 post '{"status":"contacted"}' /api/customers/$DAN/lead; check "reopen a lost lead" "$($PSQL -c "SELECT status FROM sales.lead WHERE customer_id = '$DAN'")" "contacted"
 
 echo; [ $fails = 0 ] && echo "all checks passed" || { echo "$fails failed"; exit 1; }

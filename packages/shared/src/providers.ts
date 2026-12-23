@@ -94,8 +94,9 @@ const unreachable = (err: unknown): SendResult => ({ ok: false, error: (err as E
 
 /** One text through Twilio's Messages API. With a Messaging Service the service picks the number. */
 export async function sendTwilioSms(accountSid: string, authToken: string,
-  msg: { to: string; from: string; messagingServiceSid: string | null; body: string }, f: Fetch = fetch): Promise<SendResult> {
+  msg: { to: string; from: string; messagingServiceSid: string | null; body: string; statusCallback?: string }, f: Fetch = fetch): Promise<SendResult> {
   const form = new URLSearchParams({ To: msg.to, Body: msg.body });
+  if (msg.statusCallback) form.set('StatusCallback', msg.statusCallback); // delivery updates → /webhooks/twilio/status
   if (msg.messagingServiceSid) form.set('MessagingServiceSid', msg.messagingServiceSid);
   else form.set('From', msg.from);
   try {

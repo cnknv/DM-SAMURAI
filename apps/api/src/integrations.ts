@@ -12,6 +12,7 @@ import {
   checkSendgrid, checkTwilio, findTwilioNumber, SENDGRID_KEY, serverDefault, TWILIO_ACCOUNT_SID, TWILIO_SERVICE_SID, type CheckResult,
 } from '@dmsamurai/shared/providers';
 import type { FastifyInstance } from 'fastify';
+import { createPublicKey } from 'node:crypto';
 import { sql, type Kysely } from 'kysely';
 import type { DB } from '@dmsamurai/shared/db-types';
 import nodemailer from 'nodemailer';
@@ -24,6 +25,9 @@ import { badInput } from './validate.js';
 type Provider = 'smtp' | 'sendgrid' | 'twilio';
 const PROVIDERS = ['smtp', 'sendgrid', 'twilio'] as const;
 const cipher = createLocalCipher();
+const isPublicKey = (v: string) => {
+  try { createPublicKey({ key: Buffer.from(v, 'base64'), format: 'der', type: 'spki' }); return true; } catch { return false; }
+};
 
 function requireOwner(staff: Staff) {
   if (!staff.roles.includes('owner')) throw new HttpError(403, 'owners_only');
@@ -88,7 +92,11 @@ const EmailInput = z.object({
     user: z.string().trim().max(200),
     password: optional(500),            // blank = keep the saved one
   }).optional(),
-  sendgrid: z.object({ apiKey: optional(200).refine((v) => !v || SENDGRID_KEY.test(v), 'a SendGrid API key starts with "SG."') }).optional(),
+  sendgrid: z.object({
+    apiKey: optional(200).refine((v) => !v || SENDGRID_KEY.test(v), 'a SendGrid API key starts with "SG."'),
+    // Signed Event Webhook's verification key; '' removes it, absent keeps it
+    webhookPublicKey: z.string().trim().max(500).refine((v) => !v || isPublicKey(v), 'paste the verification key SendGrid shows (a long base64 text)').optional(),
+  }).optional(),
 }).refine((v) => v.provider !== 'smtp' || v.smtp, { path: ['smtp'], message: 'enter the SMTP server' });
 
 const SmsInput = z.object({
@@ -144,6 +152,7 @@ export function registerIntegrationRoutes(app: FastifyInstance) {
           from: from ? { name: from.display_name, email: from.email_address, replyTo: from.reply_to, domainVerified: from.domain_verified } : null,
           smtp: smtp ? { ...smtp.config, passwordHint: smtp.secret ? hint(smtp.secret) : null, ...status(smtp) } : null,
           sendgrid: sendgrid ? { keyHint: hint(sendgrid.secret), ...status(sendgrid) } : null,
+          webhookPublicKey: settings.sendgrid_webhook_public_key,
           serverDefaults: { smtp: !!serverDefault('smtp'), sendgrid: !!serverDefault('sendgrid') },
         },
         sms: {
@@ -196,6 +205,7 @@ export function registerIntegrationRoutes(app: FastifyInstance) {
       await settingsRow(k, staff.dealershipId);
       await k.updateTable('comm.settings').set({
         email_enabled: v.enabled, email_provider: v.provider, default_email_sender_id: fromId, updated_at: sql`now()`,
+        ...(v.sendgrid?.webhookPublicKey !== undefined ? { sendgrid_webhook_public_key: v.sendgrid.webhookPublicKey || null } : {}),
       }).where('dealership_id', '=', staff.dealershipId).execute();
       return { ok: true };
     });

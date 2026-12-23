@@ -89,6 +89,7 @@ async function deliver(m: Message, creds: Creds): Promise<SendResult> {
     return sendTwilioSms(String(c.config.accountSid), c.secret, {
       to: m.to_address, from: m.from_address, body: m.body,
       messagingServiceSid: m.messaging_service_sid ?? (c.config.messagingServiceSid as string | null) ?? null,
+      statusCallback: process.env.PUBLIC_URL ? `${process.env.PUBLIC_URL.replace(/\/$/, '')}/webhooks/twilio/status` : undefined,
     });
   }
   if (m.provider === 'sendgrid') {
@@ -143,8 +144,13 @@ async function sendDue() {
     try {
       const { rows: messages, creds } = await claim(id);
       const results = [];
-      for (const m of messages) results.push({ m, r: await deliver(m, creds) });
-      if (results.length) await record(id, results);
+      // each result is saved as soon as it's known: the provider's first delivery update can follow within a second,
+      // and it finds the message by the id saved here
+      for (const m of messages) {
+        const r = await deliver(m, creds);
+        results.push({ m, r });
+        await record(id, [{ m, r }]);
+      }
       const sent = results.filter((x) => x.r.ok).length;
       if (results.length) console.log(`messages: dealership ${id}: ${sent} sent, ${results.length - sent} not sent`);
     } catch (err) {

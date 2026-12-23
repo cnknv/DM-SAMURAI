@@ -114,9 +114,6 @@ const messageCols = [{ key: 'queued_at', label: 'When' }, { key: 'purpose', labe
 
 <template>
   <DsCard title="Texts and emails">
-    <template #actions>
-      <DsButton variant="text" size="sm" :loading="refreshing" @click="refresh()">Refresh</DsButton>
-    </template>
     <div class="vstack gap-4">
       <slot />
       <DsAlert v-if="info.doNotContact" theme="warning" class="mb-0">
@@ -156,6 +153,9 @@ const messageCols = [{ key: 'queued_at', label: 'When' }, { key: 'purpose', labe
             <template v-else>Goes out within a few seconds. Its delivery status shows in the list below.</template>
           </span>
         </div>
+      </div>
+      <div class="d-flex justify-content-end">
+        <DsButton variant="text" size="sm" :loading="refreshing" @click="refresh()">Refresh</DsButton>
       </div>
       <DsTable :columns="messageCols" :rows="messages" row-key="id" empty="Nothing sent yet.">
         <template #cell-queued_at="{ row }"><span class="text-nowrap">{{ formatMoment(row.sent_at ?? row.queued_at) }}</span></template>

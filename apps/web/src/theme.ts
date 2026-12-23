@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Light/dark theme, as in the design system demos: data-bs-theme on <html>, remembered in localStorage.
+// Light/dark theme (dark by default), as in the design system demos: data-bs-theme on <html>, remembered in localStorage.
 // index.html applies the saved choice before the app loads, so there's no flash of the wrong theme.
 import { ref, watch } from 'vue';
 

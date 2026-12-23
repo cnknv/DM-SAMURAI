@@ -1,7 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Signed-out screens: the design system's login.html split layout. -->
 <script setup lang="ts">
-import ThemeToggle from '../components/ThemeToggle.vue';
 import { logoLockup, logoMark } from '../logos';
 
 withDefaults(defineProps<{ width?: string }>(), { width: '380px' });
@@ -23,7 +22,6 @@ withDefaults(defineProps<{ width?: string }>(), { width: '380px' });
         <img :src="logoMark" alt="DM Samurai" class="lg:d-none mb-6" style="width: 72px" />
         <slot />
       </div>
-      <ThemeToggle variant="link" class="p-0 small" />
     </main>
   </div>
 </template>

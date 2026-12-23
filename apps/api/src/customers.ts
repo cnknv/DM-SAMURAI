@@ -70,8 +70,21 @@ const columns = (v: CustomerData) => ({
   preferred_language: v.preferredLanguage, do_not_contact: v.doNotContact,
 });
 
-/** The primary phone, email and home address: replaced as a set from the form. */
+/** The primary phone, email and home address: replaced as a set from the form. A phone or email already on another
+ *  lead or customer at this rooftop is refused (400, on that field). */
 async function saveContact(k: Kysely<DB>, customerId: string, v: CustomerData) {
+  // one save at a time per rooftop, so two people can't add the same number at the same moment
+  await sql`SELECT pg_advisory_xact_lock(hashtext('contact:' || current_setting('app.dealership_id')))`.execute(k);
+  const { rows: taken } = await sql<{ field: 'phone' | 'email'; number: string; name: string }>`
+    SELECT CASE WHEN cp.channel = 'email' THEN 'email' ELSE 'phone' END AS field, c.customer_number AS number,
+           coalesce(c.business_name, concat_ws(' ', c.first_name, c.last_name)) AS name
+      FROM master.customer_contact_point cp JOIN master.customer c ON c.id = cp.customer_id
+     WHERE cp.customer_id <> ${customerId}
+       AND ((cp.channel <> 'email' AND cp.value = ${v.phone}) OR (cp.channel = 'email' AND lower(cp.value) = ${v.email}))`.execute(k);
+  if (taken.length) {
+    throw new HttpError(400, 'invalid_input', [...new Map(taken.map((t) => [t.field, t])).values()]
+      .map((t) => ({ path: t.field, message: `already used by ${t.name} (${t.number})` })));
+  }
   await k.deleteFrom('master.customer_contact_point').where('customer_id', '=', customerId).where('is_primary', '=', true).execute();
   const points = [
     ...(v.phone ? [{ customer_id: customerId, channel: v.phoneType, value: v.phone, is_primary: true }] : []),

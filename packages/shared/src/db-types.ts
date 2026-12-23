@@ -370,6 +370,7 @@ export interface CommSettings {
   payment_reminder_days: Generated<number>;
   quiet_hours_end: Generated<string>;
   quiet_hours_start: Generated<string>;
+  sendgrid_webhook_public_key: string | null;
   sms_enabled: Generated<boolean>;
   stop_footer_sms: Generated<string>;
   updated_at: Generated<Timestamp>;

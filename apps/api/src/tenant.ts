@@ -9,7 +9,7 @@ import { auth } from './auth.js';
 import { pool } from './db.js';
 
 export class HttpError extends Error {
-  constructor(public status: number, public code: string) {
+  constructor(public status: number, public code: string, public issues?: { path: string; message: string }[]) {
     super(code);
   }
 }

@@ -19,6 +19,7 @@
     "./comm": "./dist/comm.js",
     "./send": "./dist/send.js",
     "./notify": "./dist/notify.js",
+    "./webhooks": "./dist/webhooks.js",
     "./kysely": "./dist/kysely.js",
     "./vehicle-feed": "./dist/vehicle-feed.js"
   },

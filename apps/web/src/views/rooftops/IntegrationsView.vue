@@ -31,6 +31,7 @@ interface Data {
     from: { name: string | null; email: string | null; replyTo: string | null; domainVerified: boolean } | null;
     smtp: ({ host: string; port: number; security: 'starttls' | 'tls' | 'none'; user: string; passwordHint: string | null } & Status) | null;
     sendgrid: ({ keyHint: string } & Status) | null;
+    webhookPublicKey: string | null;
     serverDefaults: { smtp: boolean; sendgrid: boolean };
   };
   sms: {
@@ -106,19 +107,21 @@ function badge(s: Status | null, serverDefault: boolean) {
   if (serverDefault) return { theme: 'info' as const, text: "Using the server's settings" };
   return { theme: 'secondary' as const, text: 'Not connected' };
 }
+// where the providers reach this server (the address it's opened at)
+const webhookBase = window.location.origin;
 const issuesToErrors = (issues: Issue[]) => Object.fromEntries(issues.map((i) => [i.path, i.message]));
 
 // ---------------- email ----------------
 const email = reactive({
   enabled: false, provider: 'smtp' as 'smtp' | 'sendgrid', fromName: '', fromEmail: '', replyTo: '',
   smtp: { host: '', port: '587', security: 'starttls' as 'starttls' | 'tls' | 'none', user: '', password: '' },
-  apiKey: '', errors: {} as Record<string, string>, busy: false, result: null as TestResult | null, error: '',
+  apiKey: '', webhookKey: '', errors: {} as Record<string, string>, busy: false, result: null as TestResult | null, error: '',
 });
 function fillEmail() {
   const e = data.value!.email;
   Object.assign(email, {
     enabled: e.enabled, provider: e.provider, fromName: e.from?.name ?? '', fromEmail: e.from?.email ?? '', replyTo: e.from?.replyTo ?? '',
-    apiKey: '', errors: {}, error: '',
+    apiKey: '', webhookKey: e.webhookPublicKey ?? '', errors: {}, error: '',
   });
   Object.assign(email.smtp, e.smtp ? { host: e.smtp.host, port: String(e.smtp.port), security: e.smtp.security, user: e.smtp.user, password: '' }
     : { host: '', port: '587', security: 'starttls', user: '', password: '' });
@@ -138,7 +141,7 @@ async function saveEmail() {
         smtp: email.provider === 'smtp'
           ? { host: email.smtp.host, port: Number(email.smtp.port), security: email.smtp.security, user: email.smtp.user, password: email.smtp.password || undefined }
           : undefined,
-        sendgrid: email.provider === 'sendgrid' ? { apiKey: email.apiKey || undefined } : undefined,
+        sendgrid: email.provider === 'sendgrid' ? { apiKey: email.apiKey || undefined, webhookPublicKey: email.webhookKey } : undefined,
       },
     });
     email.result = await api<TestResult>(`/api/admin/integrations/${email.provider}/test`, { body: {}, dealershipId: dealershipId.value });
@@ -288,6 +291,13 @@ watch(dealershipId, () => { email.result = null; sms.result = null; sender.open 
                 :placeholder="data.email.sendgrid ? `Saved (${data.email.sendgrid.keyHint}): leave blank to keep` : 'SG.…'"
                 hint="Create one in SendGrid → Settings → API Keys, with the Mail Send permission."
                 :error="email.errors['sendgrid.apiKey']" />
+              <p class="small fg-3 mb-0">
+                <strong>Delivery updates, bounces and unsubscribes:</strong> in SendGrid → Settings → Mail Settings → Event Webhook, set the
+                URL to <code>{{ webhookBase }}/webhooks/sendgrid/events</code>, tick the events you want, and turn on
+                <em>Signed Event Webhook</em>. Paste its verification key here. Without it, DM Samurai ignores SendGrid's updates.
+              </p>
+              <DsInput v-model="email.webhookKey" label="Signed Event Webhook verification key" autocomplete="off" placeholder="MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE…"
+                :error="email.errors['sendgrid.webhookPublicKey']" />
             </template>
 
             <div class="grid gap-4 md:grid-cols-3">
@@ -348,6 +358,11 @@ watch(dealershipId, () => { email.result = null; sms.result = null; sender.open 
               hint="Optional, but needed for A2P 10DLC: the Messaging Service your campaign is registered on."
               :error="sms.errors['twilio.messagingServiceSid']" />
             <p class="small fg-3 mb-0">Both are on your Twilio Console's home page.</p>
+            <p class="small fg-3 mb-0">
+              <strong>Replies and STOP:</strong> in Twilio, set "A message comes in" to <code>{{ webhookBase }}/webhooks/twilio/sms</code> (HTTP POST),
+              on the Messaging Service's Integration page, or on each number if you don't use one. Customers who text STOP are then never texted again
+              until they text START. Delivery updates for each text are asked for automatically.
+            </p>
             <p v-if="!data.sms.twilio && data.sms.serverDefault" class="small fg-3 mb-0">
               This server already has Twilio settings. This rooftop uses them until you enter its own.
             </p>
