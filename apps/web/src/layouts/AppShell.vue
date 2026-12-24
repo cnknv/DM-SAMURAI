@@ -12,25 +12,26 @@ import DsIcon from '../components/ds/DsIcon.vue';
 import DsSelect from '../components/ds/DsSelect.vue';
 import { refreshUnread, unread } from '../inbox-unread';
 import { logoMark } from '../logos';
-import { dealershipId, isAdmin, isOwner, me, myRoles } from '../session';
+import { dealershipId, deptOff, hasService, isAdmin, isOwner, me, myRoles, sellsCars } from '../session';
 import { theme } from '../theme';
 
 const route = useRoute();
 const router = useRouter();
 const userName = computed(() => me.value?.user.name ?? '');
 const seesLoans = computed(() => myRoles.value.some((r) => ['owner', 'manager', 'office', 'f_and_i', 'collections'].includes(r)));
+const seesService = computed(() => myRoles.value.some((r) => ['owner', 'manager', 'admin', 'office', 'service_advisor', 'technician'].includes(r)));
 const rooftops = computed(() => me.value?.dealerships ?? []);
 const rooftopOptions = computed(() => Object.fromEntries(rooftops.value.map((d) => [d.id, d.name])));
 
 // pages showing one record of the old rooftop go to the matching list; every other page stays put
 // (its screen reloads for the new rooftop)
-const LIST_FOR: Record<string, string> = { 'inventory-unit': 'inventory', deal: 'deals', loan: 'loans', 'deal-add': 'deals', customer: 'customers', lead: 'leads', 'lead-add': 'leads' };
+const LIST_FOR: Record<string, string> = { 'inventory-unit': 'inventory', deal: 'deals', loan: 'loans', 'deal-add': 'deals', customer: 'customers', lead: 'leads', 'lead-add': 'leads', 'service-ro': 'service', 'service-add': 'service' };
 async function switchRooftop(id: string) {
   if (!id || id === dealershipId.value) return;
   dealershipId.value = id;
   const list = LIST_FOR[String(route.name)];
   if (list) await router.push({ name: list });
-  else if ((route.meta.ownersOnly && !isOwner.value) || (route.meta.adminsOnly && !isAdmin.value)) await router.push({ name: 'home' });
+  else if ((route.meta.ownersOnly && !isOwner.value) || (route.meta.adminsOnly && !isAdmin.value) || deptOff(route.meta.dept)) await router.push({ name: 'home' });
 }
 
 // the Inbox badge: checked on every page, again every 30 s while the tab is visible, and when the rooftop changes
@@ -55,23 +56,33 @@ async function signOut() {
       <RouterLink class="app-sidebar-brand" to="/"><img :src="logoMark" alt="" />DM Samurai</RouterLink>
       <RouterLink class="nav-link" :to="{ name: 'home' }"><DsIcon name="home" />Home</RouterLink>
       <template v-if="dealershipId">
-        <RouterLink class="nav-link" :to="{ name: 'inventory' }"><DsIcon name="car" />Inventory</RouterLink>
-        <RouterLink class="nav-link" :to="{ name: 'deals' }"><DsIcon name="deals" />Deals</RouterLink>
-        <RouterLink v-if="seesLoans" class="nav-link" :to="{ name: 'loans' }"><DsIcon name="loans" />Loans</RouterLink>
-        <RouterLink class="nav-link" :to="{ name: 'leads' }"><DsIcon name="leads" />Leads</RouterLink>
+        <div class="app-sidebar-heading">CRM</div>
         <RouterLink class="nav-link" :to="{ name: 'customers' }"><DsIcon name="customers" />Customers</RouterLink>
+        <RouterLink v-if="sellsCars" class="nav-link" :to="{ name: 'leads' }"><DsIcon name="leads" />Leads</RouterLink>
         <RouterLink class="nav-link" :to="{ name: 'inbox' }">
           <DsIcon name="sms" />Inbox
           <DsBadge v-if="unread" theme="primary" variant="solid" class="ms-auto">{{ unread > 99 ? '99+' : unread }}<span class="visually-hidden"> unread</span></DsBadge>
         </RouterLink>
-        <template v-if="isAdmin">
-          <RouterLink class="nav-link" :to="{ name: 'rooftop' }" exact-active-class="active" active-class=""><DsIcon name="rooftop" />Rooftop</RouterLink>
-          <!-- settings of the rooftop picked in the header -->
-          <RouterLink class="nav-link" :to="{ name: 'rooftop-paperwork' }"><DsIcon name="paperwork" />Paperwork</RouterLink>
-          <RouterLink v-if="isOwner" class="nav-link" :to="{ name: 'rooftop-integrations' }"><DsIcon name="plug" />Integrations</RouterLink>
+        <template v-if="sellsCars">
+          <div class="app-sidebar-heading">Sales</div>
+          <RouterLink class="nav-link" :to="{ name: 'inventory' }"><DsIcon name="car" />Inventory</RouterLink>
+          <RouterLink class="nav-link" :to="{ name: 'deals' }"><DsIcon name="deals" />Deals</RouterLink>
+          <RouterLink v-if="seesLoans" class="nav-link" :to="{ name: 'loans' }"><DsIcon name="loans" />Loans</RouterLink>
+        </template>
+        <template v-if="seesService && hasService">
+          <div class="app-sidebar-heading">Service</div>
+          <RouterLink class="nav-link" :to="{ name: 'service' }"><DsIcon name="service" />Repair orders</RouterLink>
+          <RouterLink class="nav-link" :to="{ name: 'service-parts' }"><DsIcon name="parts" />Parts</RouterLink>
         </template>
       </template>
       <template v-if="isAdmin">
+        <template v-if="dealershipId">
+          <!-- settings of the rooftop picked in the header -->
+          <div class="app-sidebar-heading">Settings</div>
+          <RouterLink class="nav-link" :to="{ name: 'rooftop' }" exact-active-class="active" active-class=""><DsIcon name="rooftop" />Rooftop</RouterLink>
+          <RouterLink v-if="sellsCars" class="nav-link" :to="{ name: 'rooftop-paperwork' }"><DsIcon name="paperwork" />Paperwork</RouterLink>
+          <RouterLink v-if="isOwner" class="nav-link" :to="{ name: 'rooftop-integrations' }"><DsIcon name="plug" />Integrations</RouterLink>
+        </template>
         <div class="app-sidebar-heading">Admin</div>
         <RouterLink class="nav-link" :to="{ name: 'admin-users' }"><DsIcon name="users" />Users</RouterLink>
         <RouterLink v-if="isOwner" class="nav-link" :to="{ name: 'admin-rooftops' }"><DsIcon name="rooftops" />Rooftops</RouterLink>

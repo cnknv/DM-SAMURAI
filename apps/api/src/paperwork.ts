@@ -72,7 +72,7 @@ export function cleanHtml(html: string) {
 
 type Dealer = Selectable<DB['platform.dealership']>;
 
-async function loadDealer(k: Kysely<DB>, staff: Staff) {
+export async function loadDealer(k: Kysely<DB>, staff: Staff) {
   const [dealer, texts] = await Promise.all([
     k.selectFrom('platform.dealership').selectAll().where('id', '=', staff.dealershipId).executeTakeFirstOrThrow(),
     k.selectFrom('sales.document_text').select(['kind', 'body_html']).execute(),
@@ -85,7 +85,7 @@ const cityLine = (d: { city: string | null; state: string | null; postal_code: s
   [d.city, [d.state, d.postal_code].filter(Boolean).join(' ')].filter(Boolean).join(', ');
 
 /** logo on the left, the dealer's name, address, phone and license beside it */
-function letterhead(pdf: Pdf, d: Dealer, logo: PDFImage | null) {
+export function letterhead(pdf: Pdf, d: Dealer, logo: PDFImage | null) {
   const top = pdf.y;
   const h = logo ? pdf.image(logo, pdf.left, 150, 54) : 0;
   const x = logo ? pdf.left + 170 : pdf.left;
@@ -98,7 +98,7 @@ function letterhead(pdf: Pdf, d: Dealer, logo: PDFImage | null) {
   pdf.rule();
 }
 
-function title(pdf: Pdf, s: string) {
+export function title(pdf: Pdf, s: string) {
   pdf.text(s, { size: 16, bold: true });
   pdf.gap(6);
 }
@@ -362,11 +362,11 @@ function privacyNotice(pdf: Pdf, d: Dealer, logo: PDFImage | null, html: string 
   else pdf.text('No privacy notice has been written yet. An owner can add one under Rooftop > Paperwork.', { italic: true });
 }
 
-async function embedLogo(pdf: Pdf, logo: Buffer | null) {
+export async function embedLogo(pdf: Pdf, logo: Buffer | null) {
   return logo ? pdf.doc.embedPng(logo) : null;
 }
 
-function sendPdf(reply: FastifyReply, data: Buffer, filename: string) {
+export function sendPdf(reply: FastifyReply, data: Buffer, filename: string) {
   return reply.type('application/pdf').header('cache-control', 'private, no-store')
     .header('content-disposition', `inline; filename="${filename.replace(/[^\w.-]/g, '_')}"`).send(data);
 }

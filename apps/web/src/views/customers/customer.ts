@@ -43,7 +43,7 @@ export function customerBody(f: CustomerForm) {
 /** API field errors → { fieldName: message }, with "address.city" → "city", "newBuyer.lastName" → "lastName". */
 export function customerErrors(err: unknown): Record<string, string> {
   if (!(err instanceof ApiError) || err.code !== 'invalid_input') return {};
-  return Object.fromEntries(err.issues.map((i: Issue) => [i.path.replace(/^(newBuyer\.|customer\.)?(address\.)?/, ''), i.message]));
+  return Object.fromEntries(err.issues.map((i: Issue) => [i.path.replace(/^(newBuyer\.|newCustomer\.|customer\.)?(address\.)?/, ''), i.message]));
 }
 
 export const showPhone = (v: string | null) => (v ? formatPhone(v) : '');

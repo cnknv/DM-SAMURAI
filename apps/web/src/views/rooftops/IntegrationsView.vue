@@ -16,7 +16,7 @@ import DsSelect from '../../components/ds/DsSelect.vue';
 import DsTable from '../../components/ds/DsTable.vue';
 import { formatMoment } from '../../format';
 import AppShell from '../../layouts/AppShell.vue';
-import { dealershipId, me } from '../../session';
+import { dealershipId, me, sellsCars } from '../../session';
 import FacebookFeedCard from './FacebookFeedCard.vue';
 import TestSend from './TestSend.vue';
 
@@ -490,7 +490,7 @@ watch(dealershipId, () => { email.result = null; sms.result = null; sender.open 
       </DsCard>
 
       <!-- ================= Facebook ================= -->
-      <FacebookFeedCard />
+      <FacebookFeedCard v-if="sellsCars" />
     </div>
   </AppShell>
 </template>

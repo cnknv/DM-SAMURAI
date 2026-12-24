@@ -19,7 +19,7 @@ import DsTable from '../../components/ds/DsTable.vue';
 import { formatMoment } from '../../format';
 import AppShell from '../../layouts/AppShell.vue';
 import { refreshUnread } from '../../inbox-unread';
-import { dealershipId } from '../../session';
+import { dealershipId, sellsCars } from '../../session';
 import { LEAD_SOURCES, LEAD_STATUS } from '../customers/customer';
 import { vehicleName } from '../inventory/inventory';
 import { MESSAGE_STATUS, messageTone, whyNotSent } from '../loans/loan';
@@ -296,7 +296,7 @@ const label = (r: Row) => r.display_name ?? formatPhone(r.number ?? '');
         <div class="vstack gap-3">
           <template v-if="who.number">
             <p class="mb-0">Not saved on a lead or customer yet.</p>
-            <DsButton variant="outline" icon="add" @click="router.push({ name: 'lead-add', query: { phone: who.number } })">Add as lead</DsButton>
+            <DsButton v-if="sellsCars" variant="outline" icon="add" @click="router.push({ name: 'lead-add', query: { phone: who.number } })">Add as lead</DsButton>
           </template>
           <template v-else-if="person">
             <div>

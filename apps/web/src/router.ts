@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { createRouter, createWebHistory } from 'vue-router';
 import { api } from './api';
-import { isAdmin, isOwner, loadMe } from './session';
+import { deptOff, isAdmin, isOwner, loadMe } from './session';
 import RooftopsView from './views/admin/RooftopsView.vue';
 import IntegrationsView from './views/rooftops/IntegrationsView.vue';
 import PaperworkView from './views/rooftops/PaperworkView.vue';
@@ -15,6 +15,10 @@ import DealView from './views/deals/DealView.vue';
 import NewDealView from './views/deals/NewDealView.vue';
 import LoansView from './views/loans/LoansView.vue';
 import LoanView from './views/loans/LoanView.vue';
+import NewRoView from './views/service/NewRoView.vue';
+import RepairOrderView from './views/service/RepairOrderView.vue';
+import ServiceView from './views/service/ServiceView.vue';
+import PartsView from './views/service/PartsView.vue';
 import InventoryAddView from './views/inventory/InventoryAddView.vue';
 import InventoryListView from './views/inventory/InventoryListView.vue';
 import InventoryUnitView from './views/inventory/InventoryUnitView.vue';
@@ -29,7 +33,7 @@ import SignInView from './views/SignInView.vue';
 import TwoFactorView from './views/TwoFactorView.vue';
 
 declare module 'vue-router' {
-  interface RouteMeta { public?: boolean; title?: string; ownersOnly?: boolean; adminsOnly?: boolean }
+  interface RouteMeta { public?: boolean; title?: string; ownersOnly?: boolean; adminsOnly?: boolean; dept?: 'sales' | 'service' }
 }
 
 export const router = createRouter({
@@ -40,24 +44,28 @@ export const router = createRouter({
     { path: '/sign-in', name: 'sign-in', component: SignInView, meta: { public: true, title: 'Sign in' } },
     { path: '/account/profile', name: 'profile', component: ProfileView, meta: { title: 'Personal info' } },
     { path: '/account/password', name: 'password', component: PasswordView, meta: { title: 'Change password' } },
-    { path: '/inventory', name: 'inventory', component: InventoryListView, meta: { title: 'Inventory' } },
-    { path: '/inventory/new', name: 'inventory-add', component: InventoryAddView, meta: { title: 'Add vehicle' } },
-    { path: '/inventory/:id', name: 'inventory-unit', component: InventoryUnitView, meta: { title: 'Vehicle' } },
+    { path: '/inventory', name: 'inventory', component: InventoryListView, meta: { dept: 'sales', title: 'Inventory' } },
+    { path: '/inventory/new', name: 'inventory-add', component: InventoryAddView, meta: { dept: 'sales', title: 'Add vehicle' } },
+    { path: '/inventory/:id', name: 'inventory-unit', component: InventoryUnitView, meta: { dept: 'sales', title: 'Vehicle' } },
     { path: '/customers', name: 'customers', component: CustomersView, meta: { title: 'Customers' } },
     { path: '/customers/new', redirect: { name: 'lead-add' } }, // people become customers by buying or visiting
     { path: '/customers/:id', name: 'customer', component: CustomerView, meta: { title: 'Customer' } },
-    { path: '/leads', name: 'leads', component: CustomersView, meta: { title: 'Leads' } },
-    { path: '/leads/new', name: 'lead-add', component: CustomerView, meta: { title: 'Add lead' } },
-    { path: '/leads/:id', name: 'lead', component: CustomerView, meta: { title: 'Lead' } },
+    { path: '/leads', name: 'leads', component: CustomersView, meta: { dept: 'sales', title: 'Leads' } },
+    { path: '/leads/new', name: 'lead-add', component: CustomerView, meta: { dept: 'sales', title: 'Add lead' } },
+    { path: '/leads/:id', name: 'lead', component: CustomerView, meta: { dept: 'sales', title: 'Lead' } },
     { path: '/inbox', name: 'inbox', component: InboxView, meta: { title: 'Inbox' } },
-    { path: '/deals', name: 'deals', component: DealsView, meta: { title: 'Deals' } },
-    { path: '/deals/new', name: 'deal-add', component: NewDealView, meta: { title: 'Start a deal' } },
-    { path: '/deals/:id', name: 'deal', component: DealView, meta: { title: 'Deal' } },
-    { path: '/loans', name: 'loans', component: LoansView, meta: { title: 'Loans' } },
-    { path: '/loans/:id', name: 'loan', component: LoanView, meta: { title: 'Loan' } },
+    { path: '/deals', name: 'deals', component: DealsView, meta: { dept: 'sales', title: 'Deals' } },
+    { path: '/deals/new', name: 'deal-add', component: NewDealView, meta: { dept: 'sales', title: 'Start a deal' } },
+    { path: '/deals/:id', name: 'deal', component: DealView, meta: { dept: 'sales', title: 'Deal' } },
+    { path: '/loans', name: 'loans', component: LoansView, meta: { dept: 'sales', title: 'Loans' } },
+    { path: '/loans/:id', name: 'loan', component: LoanView, meta: { dept: 'sales', title: 'Loan' } },
+    { path: '/service', name: 'service', component: ServiceView, meta: { dept: 'service', title: 'Service' } },
+    { path: '/service/parts', name: 'service-parts', component: PartsView, meta: { dept: 'service', title: 'Parts' } },
+    { path: '/service/new', name: 'service-add', component: NewRoView, meta: { dept: 'service', title: 'New repair order' } },
+    { path: '/service/:id', name: 'service-ro', component: RepairOrderView, meta: { dept: 'service', title: 'Repair order' } },
     { path: '/rooftop', name: 'rooftop', component: RooftopView, meta: { title: 'Rooftop', adminsOnly: true } },
     { path: '/rooftop/integrations', name: 'rooftop-integrations', component: IntegrationsView, meta: { title: 'Integrations', ownersOnly: true } },
-    { path: '/rooftop/paperwork', name: 'rooftop-paperwork', component: PaperworkView, meta: { title: 'Paperwork', adminsOnly: true } },
+    { path: '/rooftop/paperwork', name: 'rooftop-paperwork', component: PaperworkView, meta: { dept: 'sales', title: 'Paperwork', adminsOnly: true } },
     { path: '/admin/rooftops', name: 'admin-rooftops', component: RooftopsView, meta: { title: 'Rooftops', ownersOnly: true } },
     { path: '/admin/users', name: 'admin-users', component: UsersView, meta: { title: 'Users', adminsOnly: true } },
     { path: '/forgot-password', name: 'forgot-password', component: ForgotPasswordView, meta: { public: true, title: 'Forgot password' } },
@@ -76,7 +84,7 @@ router.beforeEach(async (to) => {
   if (to.name === 'setup') return { name: 'home' };
   if (to.meta.public) return true;
   if (!(await loadMe())) return { name: 'sign-in', query: to.fullPath === '/' ? {} : { next: to.fullPath } };
-  if ((to.meta.ownersOnly && !isOwner.value) || (to.meta.adminsOnly && !isAdmin.value)) return { name: 'home' };
+  if ((to.meta.ownersOnly && !isOwner.value) || (to.meta.adminsOnly && !isAdmin.value) || deptOff(to.meta.dept)) return { name: 'home' };
   return true;
 });
 

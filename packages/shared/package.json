@@ -21,7 +21,8 @@
     "./notify": "./dist/notify.js",
     "./webhooks": "./dist/webhooks.js",
     "./kysely": "./dist/kysely.js",
-    "./vehicle-feed": "./dist/vehicle-feed.js"
+    "./vehicle-feed": "./dist/vehicle-feed.js",
+    "./ro": "./dist/ro.js"
   },
   "files": [
     "dist"

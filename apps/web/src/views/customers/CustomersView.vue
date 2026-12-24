@@ -15,7 +15,7 @@ import { toE164 } from '@dmsamurai/shared/phone';
 import { US_STATES } from '@dmsamurai/shared/us';
 import { choice, isEmail, isOneOf, isYesNo, neededWith, yesNo } from '../../importing';
 import AppShell from '../../layouts/AppShell.vue';
-import { dealershipId } from '../../session';
+import { dealershipId, sellsCars } from '../../session';
 import { LANGUAGES, LEAD_SOURCES, LEAD_STATUS, showPhone, type CustomerListRow } from './customer';
 
 // "Add many": a CSV of leads, each saved like the Add lead form
@@ -103,7 +103,7 @@ const noun = computed(() => (leads.value ? 'leads' : 'customers'));
       <h1 class="h2 mb-0">{{ leads ? 'Leads' : 'Customers' }}</h1>
       <div v-if="leads" class="d-flex flex-wrap gap-2">
         <DsButton variant="outline" icon="upload" @click="importOpen = true">Add multiple</DsButton>
-        <DsButton icon="add" @click="router.push({ name: 'lead-add' })">Add lead</DsButton>
+        <DsButton v-if="sellsCars" icon="add" @click="router.push({ name: 'lead-add' })">Add lead</DsButton>
       </div>
     </div>
     <div class="mb-4" style="max-width: 360px">

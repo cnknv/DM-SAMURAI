@@ -8,7 +8,7 @@ import DsButton from '../components/ds/DsButton.vue';
 import DsCard from '../components/ds/DsCard.vue';
 import DsChart from '../components/ds/DsChart.vue';
 import AppShell from '../layouts/AppShell.vue';
-import { dealershipId, me } from '../session';
+import { dealershipId, me, sellsCars } from '../session';
 import { LEAD_SOURCES, LEAD_STATUS } from './customers/customer';
 import { DEAL_STATUS } from './deals/deal';
 
@@ -32,7 +32,8 @@ watch(dealershipId, async (id) => {
     dealership.value = await api<Dealership>('/api/dealership', { dealershipId: id });
     sales.value = null;
     pipeline.value = null;
-    [sales.value, pipeline.value] = await Promise.all([
+    // a repair shop doesn't sell cars: no sales charts
+    if (sellsCars.value) [sales.value, pipeline.value] = await Promise.all([
       api<Monthly>('/api/deals/monthly', { dealershipId: id }).catch(() => null),
       api<NonNullable<typeof pipeline.value>>('/api/deals/pipeline', { dealershipId: id }).catch(() => null),
     ]);

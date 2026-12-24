@@ -686,6 +686,7 @@ export interface PlatformDealership {
   dealer_license_expires: string | null;
   dealer_license_no: string | null;
   default_doc_fee: Numeric | null;
+  has_service: Generated<boolean>;
   id: Generated<string>;
   is_active: Generated<boolean>;
   legal_name: string | null;
@@ -698,6 +699,7 @@ export interface PlatformDealership {
    * Default sales tax in percent: 8.2500 = 8.25%
    */
   sales_tax_rate: Numeric | null;
+  sells_cars: Generated<boolean>;
   state: string | null;
   tax_id: string | null;
   timezone: Generated<string>;
@@ -1410,6 +1412,13 @@ export interface ServicePart {
   on_hand: Generated<Numeric>;
   part_number: string;
   preferred_vendor_id: string | null;
+  stock_number: string | null;
+  alt_numbers: string | null;
+  core_charge: Numeric | null;
+  fits: string | null;
+  taxable: Generated<boolean>;
+  upc: string | null;
+  warranty_months: number | null;
 }
 
 export interface ServicePartLine {
@@ -1417,6 +1426,7 @@ export interface ServicePartLine {
   core_returned: Generated<boolean>;
   description: string;
   id: Generated<string>;
+  line_no: Generated<number>;
   part_id: string | null;
   part_number: string | null;
   parts_purchase_id: string | null;
@@ -1427,6 +1437,7 @@ export interface ServicePartLine {
   unit_cost: Numeric;
   unit_price: Numeric;
   warranty_months: number | null;
+  taxable: Generated<boolean>;
 }
 
 export interface ServicePartsPurchase {
