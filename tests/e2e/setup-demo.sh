@@ -47,3 +47,13 @@ echo "10 doc fee from the wizard:   $(Q "SELECT string_agg(DISTINCT amount::text
 echo "11 BHPH loans:                $(Q "SELECT count(*)||' loans, '||count(*) FILTER (WHERE days_past_due > 0)||' past due, '||count(*) FILTER (WHERE status = 'paid_off')||' paid off' FROM bhph.loan_account")"
 echo "12 ledgers replay:            $(Q "SELECT bool_and(ok) FROM (SELECT sum(g.principal_delta) = l.principal_balance AND sum(g.fees_delta) = l.fees_due ok FROM bhph.loan_account l JOIN bhph.loan_ledger g ON g.loan_account_id = l.id GROUP BY l.id) x")"
 echo "13 demo login removed:        $(Q "SELECT count(*) FROM platform.app_user WHERE email LIKE 'demo-data-%' AND (is_active OR auth_subject IS NOT NULL)")"
+echo "14 repair orders:            $(Q "SELECT string_agg(status || ' ' || n, ', ' ORDER BY status) FROM (SELECT status, count(*) n FROM service.repair_order GROUP BY status) x")"
+echo "15 parts, low stock:          $(Q "SELECT count(*)||' parts, '||count(*) FILTER (WHERE is_stocked AND on_hand <= coalesce(min_qty, 0))||' low' FROM service.part")"
+echo "16 GL parts = shelf value:    $(Q "SELECT (SELECT sum(debit - credit) FROM platform.accounting_line WHERE posting_code = 'PARTS_INVENTORY') || ' / ' || (SELECT sum(round(on_hand * avg_cost, 2)) FROM service.part WHERE is_stocked)")"
+echo "17 technician's open jobs:    $(Q "SELECT count(*) FROM service.ro_job_technician t JOIN service.ro_job j ON j.id = t.ro_job_id JOIN service.repair_order r ON r.id = j.repair_order_id WHERE r.status IN ('estimate','open') AND j.status IN ('recommended','approved')")"
+# again, next to the shop's own work: its parts are reused, its labor rate kept, nothing doubled
+echo "18 run again:                 $(docker exec -w /app/api $C node dist/demo-loans.js 2>&1 | head -1)"
+Q "UPDATE master.customer SET first_name = 'Lena-real' WHERE first_name = 'Lena' AND last_name = 'Ortiz'; UPDATE service.labor_rate SET hourly_rate = 140 WHERE rate_type = 'customer'" >/dev/null
+echo "19 next to existing ROs:      $(docker exec -w /app/api $C node dist/demo-loans.js 2>&1 | head -1 | sed 's/.*service: //')"
+echo "20 after:                     $(Q "SELECT (SELECT count(*) FROM service.repair_order)||' ROs, '||(SELECT count(*) FROM service.part)||' parts, '||(SELECT count(*) FROM platform.app_user WHERE first_name = 'Tony')||' Tony, rate '||(SELECT max(hourly_rate) FROM service.labor_rate WHERE rate_type = 'customer')")"
+echo "21 every entry balances:      $(Q "SELECT bool_and(b) FROM (SELECT sum(debit) = sum(credit) b FROM platform.accounting_line GROUP BY entry_id) x")"
