@@ -2,8 +2,9 @@
 import { describe, expect, it } from 'vitest';
 import { appointmentFromToken, appointmentToken, appointmentUrl, visitFromToken, visitToken } from './booking.js';
 
-const env = { DS_MASTER_KEY: Buffer.alloc(32, 7).toString('base64'), PUBLIC_URL: 'https://shop.example/' };
-const other = { DS_MASTER_KEY: Buffer.alloc(32, 8).toString('base64') };
+// a made-up test key (32 bytes of 7s), not a secret
+const env = { DS_MASTER_KEY: Buffer.alloc(32, 7).toString('base64'), PUBLIC_URL: 'https://shop.example/' };  // ggignore
+const other = { DS_MASTER_KEY: Buffer.alloc(32, 8).toString('base64') };  // ggignore
 const id = '0b6f1c2e-6d0a-4c4e-9a51-3f2f1d0c9e11';
 
 describe('appointment links', () => {
