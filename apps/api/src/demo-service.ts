@@ -92,7 +92,7 @@ export async function loadDemoService(api: Api, { db, dealershipId, org, today }
     await api(`/api/service/ros/${id}/approve`, { method });
     await api(`/api/service/ros/${id}/complete`, {});
     const ro = await api<{ totals: { total: string } }>(`/api/service/ros/${id}/invoice`, {});
-    if (paid) await api(`/api/service/ros/${id}/payments`, { method: 'debit_card', amount: ro.totals.total, reference: '4417' });
+    if (paid) await api(`/api/service/ros/${id}/payments`, { method: 'credit_card', amount: ro.totals.total, reference: '4417' });
   };
   let n = 0;
 

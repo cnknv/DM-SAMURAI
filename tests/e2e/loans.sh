@@ -29,6 +29,8 @@ DELETE FROM platform.accounting_line WHERE entry_id IN (SELECT id FROM platform.
 DELETE FROM platform.accounting_entry WHERE dealership_id = '$D' AND reverses_entry_id IS NOT NULL;
 DELETE FROM platform.accounting_entry WHERE dealership_id = '$D';
 DELETE FROM platform.outbox_event WHERE dealership_id = '$D';
+DELETE FROM comm.message WHERE dealership_id = '$D';
+DELETE FROM comm.settings WHERE dealership_id = '$D';
 DELETE FROM sales.lead_interest WHERE dealership_id = '$D';
 DELETE FROM sales.lead WHERE dealership_id = '$D';
 DELETE FROM sales.deal WHERE dealership_id = '$D';

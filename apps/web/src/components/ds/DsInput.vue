@@ -5,7 +5,7 @@ import { useId } from 'vue';
 const model = defineModel<string>({ default: '' });
 defineProps<{
   label: string;
-  type?: 'text' | 'email' | 'password' | 'datetime-local';
+  type?: 'text' | 'email' | 'password' | 'datetime-local' | 'time';
   error?: string;
   hint?: string;
   autocomplete?: string;

@@ -3,12 +3,15 @@
 // Catalog parts fill in a repair order's part lines. "Stocked" parts also have a count on hand at an average cost:
 // receiving from a supplier's invoice adds to it (the books: parts inventory, against the bank or the supplier's bill),
 // an invoiced repair order takes its parts off the shelf (cost of parts sold), and a shelf count fixes the number.
-// Not yet: purchase orders, returns to the supplier, cores, a supplier list screen, a part's stock history screen.
+// Suppliers (Service → Suppliers): parts sellers, repair shops and individuals. They're master.vendor rows, shared by every rooftop of the
+// dealer group, the same list the inventory and sublet pickers use.
+// Not yet: purchase orders, returns to the supplier, cores, a part's stock history screen.
 import { money, toCents, type Money } from '@dmsamurai/shared/money';
 import type { DB } from '@dmsamurai/shared/db-types';
 import type { FastifyInstance } from 'fastify';
 import { sql, type Kysely } from 'kysely';
 import { z } from 'zod';
+import { toE164 } from '@dmsamurai/shared/phone';
 import { requireRole, today } from './deals.js';
 import { kysely } from './kysely.js';
 import { HttpError, inDealership, type Staff } from './tenant.js';
@@ -56,6 +59,27 @@ const ListQuery = z.object({
 });
 const PAGE = 50;
 
+export const VENDOR_TYPES = ['parts', 'mechanic', 'body_shop', 'detail', 'individual', 'wholesaler', 'auction', 'transport', 'title_service', 'gps',
+  'insurance', 'repo_agent', 'marketing', 'other'] as const;
+const SUPPLIER_GROUPS: Record<string, string[]> = { parts: ['parts'], shops: ['mechanic', 'body_shop', 'detail'], individuals: ['individual'] };
+const SupplierInput = z.object({
+  name: text(100).min(1, 'required'),
+  vendorType: z.enum(VENDOR_TYPES),
+  phone: text(30).default('').superRefine((v, ctx) => {
+    if (v && !toE164(v)) ctx.addIssue({ code: 'custom', message: 'not a phone number' });
+  }),
+  email: text(200).default('').refine((v) => !v || z.email().safeParse(v).success, 'not an email address'),
+  address: text(300).default(''),
+  paymentTerms: text(50).default(''),
+  is1099: z.boolean().default(false), // you send them a 1099 at year end (people and unincorporated shops you pay $600+)
+  notes: text(1000).default(''),
+});
+const SupplierQuery = z.object({
+  q: text(50).optional(),
+  type: z.enum(['all', 'parts', 'shops', 'individuals']).default('all'),
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
+});
+
 const notFound = (id: string) => {
   if (!UUID.safeParse(id).success) throw new HttpError(404, 'not_found');
 };
@@ -74,19 +98,20 @@ async function post(k: Kysely<DB>, staff: Staff, e: { journal: string; sourceTyp
 }
 
 /** a supplier by id, or by name (added when new); null when neither is given */
-async function vendorFor(k: Kysely<DB>, vendorId: string | null | undefined, name: string) {
+/** a vendor by id or by name; a new name makes a new vendor of `type` */
+export async function vendorFor(k: Kysely<DB>, vendorId: string | null | undefined, name: string, type = 'parts', path = 'vendorId') {
   if (!vendorId && !name) return null;
   let vendor = vendorId
     ? await k.selectFrom('master.vendor').select(['id', 'vendor_number', 'name']).where('id', '=', vendorId).executeTakeFirst()
     : await k.selectFrom('master.vendor').select(['id', 'vendor_number', 'name']).where(sql<string>`lower(name)`, '=', name.toLowerCase()).executeTakeFirst();
-  if (!vendor && vendorId) throw new HttpError(400, 'invalid_input', [{ path: 'vendorId', message: 'not a supplier here' }]);
+  if (!vendor && vendorId) throw new HttpError(400, 'invalid_input', [{ path, message: 'not a vendor here' }]);
   if (!vendor) {
     // vendors belong to the dealer group: number them under a group-wide lock
     await sql`SELECT pg_advisory_xact_lock(hashtext('vendor:' || platform.current_organization_id()::text))`.execute(k);
     const { rows: [n] } = await sql<{ n: string }>`
       SELECT 'V' || (coalesce(max(substring(vendor_number from '^V(\\d+)$')::int), 1000) + 1) AS n FROM master.vendor`.execute(k);
     vendor = await k.insertInto('master.vendor').values({
-      organization_id: sql`platform.current_organization_id()`, vendor_number: n!.n, name, vendor_type: 'parts',
+      organization_id: sql`platform.current_organization_id()`, vendor_number: n!.n, name, vendor_type: type,
     }).returning(['id', 'vendor_number', 'name']).executeTakeFirstOrThrow();
   }
   return vendor;
@@ -123,6 +148,62 @@ export async function takeFromStock(k: Kysely<DB>, staff: Staff, roId: string): 
 }
 
 export function registerPartRoutes(app: FastifyInstance) {
+  // ---- suppliers ----
+  app.get('/api/service/suppliers', async (req, reply) => {
+    const parsed = SupplierQuery.safeParse(req.query);
+    if (!parsed.success) return badInput(reply, parsed.error);
+    const { q, type, page } = parsed.data;
+    return inDealership(req, async (db, staff) => {
+      requireRole(staff, VIEWERS);
+      const k = kysely(db);
+      let query = k.selectFrom('master.vendor as v');
+      if (type !== 'all') query = query.where('v.vendor_type', 'in', SUPPLIER_GROUPS[type]!);
+      if (q) {
+        const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
+        const digits = q.replace(/\D/g, ''); // phones are stored +15125550123: "555-0123" matches on its digits
+        query = query.where((w) => w.or([w('v.name', 'ilike', like), w('v.vendor_number', 'ilike', like), w('v.email', 'ilike', like),
+          ...(digits.length >= 3 ? [w('v.phone', 'like', `%${digits}%`)] : [])]));
+      }
+      const [rows, count] = await Promise.all([
+        query.select(['v.id', 'v.vendor_number', 'v.name', 'v.vendor_type', 'v.phone', 'v.email', 'v.address', 'v.payment_terms', 'v.is_1099', 'v.notes',
+          sql<number>`(SELECT count(*)::int FROM service.part p WHERE p.preferred_vendor_id = v.id)`.as('parts'),
+          sql<number>`(SELECT count(*)::int FROM service.sublet_line s WHERE s.vendor_id = v.id)`.as('sublets')])
+          .orderBy('v.name').limit(PAGE).offset((page - 1) * PAGE).execute(),
+        query.select((s) => s.fn.countAll<string>().as('n')).executeTakeFirstOrThrow(),
+      ]);
+      return { rows, total: Number(count.n), page, pageSize: PAGE, canWrite: staff.roles.some((r) => WRITERS.includes(r)) };
+    });
+  });
+
+  const saveSupplier = (id: string | null) => async (req: { body: unknown }, reply: Parameters<typeof badInput>[0]) => {
+    const parsed = SupplierInput.safeParse(req.body);
+    if (!parsed.success) return badInput(reply, parsed.error);
+    const v = parsed.data;
+    return inDealership(req as Parameters<typeof inDealership>[0], async (db, staff) => {
+      requireRole(staff, WRITERS);
+      const k = kysely(db);
+      // the pickers find suppliers by name, so two with one name would be one too many
+      const same = await k.selectFrom('master.vendor').select('id').where(sql<string>`lower(name)`, '=', v.name.toLowerCase())
+        .$if(!!id, (w) => w.where('id', '<>', id!)).executeTakeFirst();
+      if (same) throw new HttpError(400, 'invalid_input', [{ path: 'name', message: 'a supplier with this name is already on the list' }]);
+      const row = { name: v.name, vendor_type: v.vendorType, phone: v.phone ? toE164(v.phone) : null, email: v.email.toLowerCase() || null,
+        address: v.address || null, payment_terms: v.paymentTerms || null, is_1099: v.is1099, notes: v.notes || null };
+      if (id) {
+        const res = await k.updateTable('master.vendor').set(row).where('id', '=', id).executeTakeFirst();
+        if (!res.numUpdatedRows) throw new HttpError(404, 'not_found');
+        return { id };
+      }
+      const made = (await vendorFor(k, null, v.name, v.vendorType, 'name'))!;
+      await k.updateTable('master.vendor').set(row).where('id', '=', made.id).execute();
+      return { id: made.id, vendorNumber: made.vendor_number };
+    });
+  };
+  app.post('/api/service/suppliers', saveSupplier(null));
+  app.post<{ Params: { id: string } }>('/api/service/suppliers/:id', (req, reply) => {
+    notFound(req.params.id);
+    return saveSupplier(req.params.id)(req, reply);
+  });
+
   app.get('/api/service/parts', async (req, reply) => {
     const parsed = ListQuery.safeParse(req.query);
     if (!parsed.success) return badInput(reply, parsed.error);

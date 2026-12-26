@@ -15,7 +15,8 @@ describe('roTotals', () => {
         fees: '17.50', taxable: '257.39',  // 244.89 + 12.50
         tax: '21.23',                      // 257.39 × 8.25 % = 21.234675 → 21.23
         total: '508.62',                   // 225 + 244.89 + 17.50 + 21.23
-        pending: '0.00', shopLabor: '0.00', shopParts: '0.00', shopTotal: '0.00',
+        sublet: '0.00', deductible: '0.00', pending: '0.00', claimLabor: '0.00', claimParts: '0.00', claimSublet: '0.00',
+        claimTotal: '0.00', claimNet: '0.00', shopLabor: '0.00', shopParts: '0.00', shopSublet: '0.00', shopTotal: '0.00', subletCost: '0.00',
       });
   });
 
@@ -53,5 +54,32 @@ describe('roTotals', () => {
       { quantity: '1', unitCost: '0', unitPrice: '18.00', taxable: false }, // a core charge, untaxed here
     ] }], [], '8.25');
     expect(t).toMatchObject({ parts: '118.00', taxable: '100.00', tax: '8.25', total: '126.25' });
+  });
+
+  it('sublet: charged at its price, untaxed; on a lot car its cost goes onto the car', () => {
+    const glass = { cost: '180.00', price: '245.00' };
+    const t = roTotals([job({ hours: '0.5', rate: '120', parts: [pads], sublets: [glass, { cost: '60', price: '89.99' }] })], [], '8.25');
+    expect(t).toMatchObject({ sublet: '334.99', taxable: '64.99', tax: '5.36', total: '465.34', subletCost: '240.00' }); // 60 + 64.99 + 334.99 + 5.36
+    const lot = roTotals([job({ payType: 'internal', hours: '1', rate: '65', sublets: [glass] })], [], '8.25');
+    expect(lot).toMatchObject({ total: '0.00', shopSublet: '180.00', shopTotal: '245.00', subletCost: '180.00' });
+  });
+
+  it('service contract: the claim is billed at price, the customer pays the deductible and their own work', () => {
+    const t = roTotals([
+      job({ payType: 'service_contract', hours: '3.2', rate: '110.00', parts: [{ quantity: '1', unitCost: '210', unitPrice: '349.95' }],
+        sublets: [{ cost: '75', price: '95' }] }),
+      job({ hours: '0.5', rate: '125', parts: [{ quantity: '5', unitCost: '4', unitPrice: '8.00' }] }), // oil change, customer pay
+    ], [], '8.25', '100.00');
+    expect(t).toMatchObject({
+      claimLabor: '352.00', claimParts: '349.95', claimSublet: '95.00', claimTotal: '796.95',
+      deductible: '100.00', claimNet: '696.95',
+      labor: '62.50', parts: '40.00', tax: '3.30',          // 40 × 8.25 % = 3.30; claim parts untaxed
+      total: '205.80',                                      // 62.50 + 40 + 3.30 + 100 deductible
+    });
+  });
+
+  it('a deductible bigger than the claim is cut to the claim; no claim, no deductible', () => {
+    expect(roTotals([job({ payType: 'service_contract', hours: '0.5', rate: '100' })], [], '0', '100')).toMatchObject({ deductible: '50.00', claimNet: '0.00', total: '50.00' });
+    expect(roTotals([job({ hours: '1', rate: '100' })], [], '0', '100')).toMatchObject({ deductible: '0.00', total: '100.00' });
   });
 });

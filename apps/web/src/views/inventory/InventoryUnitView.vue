@@ -19,10 +19,11 @@ import { dealershipId, hasService, myRoles } from '../../session';
 import InterestedLeads from './InterestedLeads.vue';
 import MarketplaceHelper from './MarketplaceHelper.vue';
 import VehiclePhotos from './VehiclePhotos.vue';
+import RepairsCard from '../service/RepairsCard.vue';
 import { BUYERS_GUIDE, COST_TYPES, FUEL_TYPES, SOURCE_LABELS, STATUS_LABELS, TITLE_BRANDS, toneBadge, vehicleName, type InventoryRow } from './inventory';
 
 interface Unit extends InventoryRow {
-  keys_count: number | null; pack?: string; base_cost?: string; dealer_warranty_terms: string | null;
+  vehicle_id: string; keys_count: number | null; pack?: string; base_cost?: string; dealer_warranty_terms: string | null;
   body_style: string | null; interior_color: string | null; drivetrain: string | null; engine: string | null; fuel_type: string | null; floorplan_amount?: string | null;
   floorplan_curtailment_due: string | null;
 }
@@ -233,6 +234,7 @@ async function addCost() {
         <div class="col-12 lg:col-8 vstack gap-4">
           <VehiclePhotos :unit-id="unit.id" :vehicle="vehicleName(unit)" />
           <InterestedLeads :unit-id="unit.id" />
+          <RepairsCard :vehicle-id="unit.vehicle_id" />
 
           <DsCard title="Price & status">
             <form v-if="editable" class="vstack gap-4" @submit.prevent="save">

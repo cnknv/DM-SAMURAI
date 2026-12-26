@@ -8,6 +8,7 @@ import ImportCsvModal, { type ImportField } from '../../components/ImportCsvModa
 import DsAlert from '../../components/ds/DsAlert.vue';
 import DsBadge from '../../components/ds/DsBadge.vue';
 import DsButton from '../../components/ds/DsButton.vue';
+import DsChip from '../../components/ds/DsChip.vue';
 import DsSearch from '../../components/ds/DsSearch.vue';
 import DsTable from '../../components/ds/DsTable.vue';
 import { formatDate, formatMoment } from '../../format';
@@ -16,7 +17,7 @@ import { US_STATES } from '@dmsamurai/shared/us';
 import { choice, isEmail, isOneOf, isYesNo, neededWith, yesNo } from '../../importing';
 import AppShell from '../../layouts/AppShell.vue';
 import { dealershipId, sellsCars } from '../../session';
-import { LANGUAGES, LEAD_SOURCES, LEAD_STATUS, showPhone, type CustomerListRow } from './customer';
+import { CUSTOMER_KINDS, LANGUAGES, LEAD_SOURCES, LEAD_STATUS, showPhone, type CustomerListRow } from './customer';
 
 // "Add many": a CSV of leads, each saved like the Add lead form
 const importOpen = ref(false);
@@ -55,10 +56,12 @@ const data = ref<{ rows: CustomerListRow[]; total: number } | null>(null);
 const error = ref('');
 const loading = ref(false);
 
+const kind = computed(() => (typeof route.query.kind === 'string' && route.query.kind in CUSTOMER_KINDS ? route.query.kind : ''));
+const KIND_FILTERS: Record<string, string> = { '': 'All', ...CUSTOMER_KINDS };
 let timer: ReturnType<typeof setTimeout> | undefined;
 watch(search, (q) => {
   clearTimeout(timer);
-  timer = setTimeout(() => void router.replace({ query: { q: q.trim() || undefined } }), 250);
+  timer = setTimeout(() => void router.replace({ query: { ...route.query, q: q.trim() || undefined } }), 250);
 });
 
 async function load() {
@@ -67,14 +70,15 @@ async function load() {
   error.value = '';
   const q = typeof route.query.q === 'string' ? `&q=${encodeURIComponent(route.query.q)}` : '';
   try {
-    data.value = await api(`/api/customers?kind=${leads.value ? 'lead' : 'customer'}${q}`, { dealershipId: dealershipId.value });
+    const k = !leads.value && kind.value ? `&customerKind=${kind.value}` : '';
+    data.value = await api(`/api/customers?kind=${leads.value ? 'lead' : 'customer'}${q}${k}`, { dealershipId: dealershipId.value });
   } catch {
     error.value = `Couldn't load ${leads.value ? 'leads' : 'customers'}. Try again.`;
   } finally {
     loading.value = false;
   }
 }
-watch(() => [route.name, route.query.q, dealershipId.value], load, { immediate: true });
+watch(() => [route.name, route.query.q, route.query.kind, dealershipId.value], load, { immediate: true });
 
 const columns = computed(() => (leads.value ? [
   { key: 'display_name', label: 'Name' },
@@ -88,6 +92,7 @@ const columns = computed(() => (leads.value ? [
 ] : [
   { key: 'customer_number', label: '#' },
   { key: 'display_name', label: 'Name' },
+  { key: 'customer_kind', label: 'Type' },
   { key: 'phone', label: 'Phone' },
   { key: 'email', label: 'Email' },
   { key: 'city', label: 'City' },
@@ -106,8 +111,13 @@ const noun = computed(() => (leads.value ? 'leads' : 'customers'));
         <DsButton v-if="sellsCars" icon="add" @click="router.push({ name: 'lead-add' })">Add lead</DsButton>
       </div>
     </div>
-    <div class="mb-4" style="max-width: 360px">
-      <DsSearch v-model="search" :label="`Search ${noun}`" placeholder="Name, phone, email or customer #" />
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+      <div v-if="!leads" class="d-flex flex-wrap gap-2" role="group" aria-label="Filter customers">
+        <DsChip v-for="(text, key) in KIND_FILTERS" :key="key" :active="kind === key" @click="router.replace({ query: { ...route.query, kind: key || undefined } })">{{ text }}</DsChip>
+      </div>
+      <div style="max-width: 360px; width: 100%">
+        <DsSearch v-model="search" :label="`Search ${noun}`" placeholder="Name, phone, email or customer #" />
+      </div>
     </div>
     <DsAlert v-if="error">{{ error }}</DsAlert>
     <DsTable v-else :columns="columns" :rows="data?.rows ?? []" row-key="id" :empty="loading ? 'Loading…' : search ? `No ${noun} match.` : leads ? 'No leads right now.' : 'No customers yet: people become customers when they sign for a car or come in for a visit.'">
@@ -115,6 +125,9 @@ const noun = computed(() => (leads.value ? 'leads' : 'customers'));
       <template #cell-display_name="{ row }">
         <RouterLink :to="{ name: leads ? 'lead' : 'customer', params: { id: row.id } }">{{ row.display_name }}</RouterLink>
         <span v-if="row.do_not_contact" class="small fg-3"> · do not contact</span>
+      </template>
+      <template #cell-customer_kind="{ row }">
+        <DsBadge v-if="row.customer_kind" :theme="row.customer_kind === 'both' ? 'success' : row.customer_kind === 'service' ? 'info' : 'secondary'">{{ CUSTOMER_KINDS[row.customer_kind] }}</DsBadge>
       </template>
       <template #cell-phone="{ row }"><span class="text-nowrap">{{ showPhone(row.phone) }}</span></template>
       <template #cell-lead_source="{ row }">{{ LEAD_SOURCES[row.lead_source ?? ''] ?? row.lead_source }}</template>

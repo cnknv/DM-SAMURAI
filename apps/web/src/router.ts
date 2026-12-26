@@ -19,6 +19,11 @@ import NewRoView from './views/service/NewRoView.vue';
 import RepairOrderView from './views/service/RepairOrderView.vue';
 import ServiceView from './views/service/ServiceView.vue';
 import PartsView from './views/service/PartsView.vue';
+import SuppliersView from './views/service/SuppliersView.vue';
+import AppointmentsView from './views/service/AppointmentsView.vue';
+import AppointmentLinkView from './views/service/AppointmentLinkView.vue';
+import VisitLinkView from './views/customers/VisitLinkView.vue';
+import BookView from './views/service/BookView.vue';
 import InventoryAddView from './views/inventory/InventoryAddView.vue';
 import InventoryListView from './views/inventory/InventoryListView.vue';
 import InventoryUnitView from './views/inventory/InventoryUnitView.vue';
@@ -50,6 +55,7 @@ export const router = createRouter({
     { path: '/customers', name: 'customers', component: CustomersView, meta: { title: 'Customers' } },
     { path: '/customers/new', redirect: { name: 'lead-add' } }, // people become customers by buying or visiting
     { path: '/customers/:id', name: 'customer', component: CustomerView, meta: { title: 'Customer' } },
+    { path: '/appointments', name: 'appointments', component: AppointmentsView, meta: { title: 'Appointments' } },
     { path: '/leads', name: 'leads', component: CustomersView, meta: { dept: 'sales', title: 'Leads' } },
     { path: '/leads/new', name: 'lead-add', component: CustomerView, meta: { dept: 'sales', title: 'Add lead' } },
     { path: '/leads/:id', name: 'lead', component: CustomerView, meta: { dept: 'sales', title: 'Lead' } },
@@ -61,6 +67,8 @@ export const router = createRouter({
     { path: '/loans/:id', name: 'loan', component: LoanView, meta: { dept: 'sales', title: 'Loan' } },
     { path: '/service', name: 'service', component: ServiceView, meta: { dept: 'service', title: 'Service' } },
     { path: '/service/parts', name: 'service-parts', component: PartsView, meta: { dept: 'service', title: 'Parts' } },
+    { path: '/service/appointments', redirect: { name: 'appointments' } }, // moved under CRM
+    { path: '/service/suppliers', name: 'service-suppliers', component: SuppliersView, meta: { dept: 'service', title: 'Suppliers' } },
     { path: '/service/new', name: 'service-add', component: NewRoView, meta: { dept: 'service', title: 'New repair order' } },
     { path: '/service/:id', name: 'service-ro', component: RepairOrderView, meta: { dept: 'service', title: 'Repair order' } },
     { path: '/rooftop', name: 'rooftop', component: RooftopView, meta: { title: 'Rooftop', adminsOnly: true } },
@@ -68,6 +76,9 @@ export const router = createRouter({
     { path: '/rooftop/paperwork', name: 'rooftop-paperwork', component: PaperworkView, meta: { dept: 'sales', title: 'Paperwork', adminsOnly: true } },
     { path: '/admin/rooftops', name: 'admin-rooftops', component: RooftopsView, meta: { title: 'Rooftops', ownersOnly: true } },
     { path: '/admin/users', name: 'admin-users', component: UsersView, meta: { title: 'Users', adminsOnly: true } },
+    { path: '/book/:dealershipId', name: 'book', component: BookView, meta: { public: true, title: 'Book service' } },
+    { path: '/appointment/:token', name: 'appointment-link', component: AppointmentLinkView, meta: { public: true, title: 'Your appointment' } },
+    { path: '/visit/:token', name: 'visit-link', component: VisitLinkView, meta: { public: true, title: 'Your visit' } },
     { path: '/forgot-password', name: 'forgot-password', component: ForgotPasswordView, meta: { public: true, title: 'Forgot password' } },
     { path: '/set-password', name: 'set-password', component: SetPasswordView, meta: { public: true, title: 'Set your password' } },
     { path: '/two-factor', name: 'two-factor', component: TwoFactorView, meta: { title: 'Two-factor sign-in' } },

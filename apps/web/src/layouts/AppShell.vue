@@ -59,6 +59,7 @@ async function signOut() {
         <div class="app-sidebar-heading">CRM</div>
         <RouterLink class="nav-link" :to="{ name: 'customers' }"><DsIcon name="customers" />Customers</RouterLink>
         <RouterLink v-if="sellsCars" class="nav-link" :to="{ name: 'leads' }"><DsIcon name="leads" />Leads</RouterLink>
+        <RouterLink class="nav-link" :to="{ name: 'appointments' }"><DsIcon name="appointments" />Appointments</RouterLink>
         <RouterLink class="nav-link" :to="{ name: 'inbox' }">
           <DsIcon name="sms" />Inbox
           <DsBadge v-if="unread" theme="primary" variant="solid" class="ms-auto">{{ unread > 99 ? '99+' : unread }}<span class="visually-hidden"> unread</span></DsBadge>
@@ -73,6 +74,7 @@ async function signOut() {
           <div class="app-sidebar-heading">Service</div>
           <RouterLink class="nav-link" :to="{ name: 'service' }"><DsIcon name="service" />Repair orders</RouterLink>
           <RouterLink class="nav-link" :to="{ name: 'service-parts' }"><DsIcon name="parts" />Parts</RouterLink>
+          <RouterLink class="nav-link" :to="{ name: 'service-suppliers' }"><DsIcon name="suppliers" />Suppliers</RouterLink>
         </template>
       </template>
       <template v-if="isAdmin">

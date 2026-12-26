@@ -1,11 +1,13 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- One repair order: its jobs (the 3 Cs, labor, parts), fees and live totals, and the steps:
-     approval → work done → invoice (or post to the car) → payment. Technicians write cause and correction only. -->
+<!-- One repair order: its jobs (the 3 Cs, labor, parts, sublet), fees, the service contract claim and live totals, and the steps:
+     approval → work done → invoice (or post to the car) → payment, and the claim's payment.
+     Technicians write cause and correction only. -->
 <script setup lang="ts">
 import { money } from '@dmsamurai/shared/money';
 import { roTotals, lineLabor, linePrice, type PayType } from '@dmsamurai/shared/ro';
 import { computed, reactive, ref, useTemplateRef, watch } from 'vue';
 import { useRoute } from 'vue-router';
+import JobPhotos from './JobPhotos.vue';
 import { api, ApiError, type Issue } from '../../api';
 import PdfPreview from '../../components/PdfPreview.vue';
 import DsAlert from '../../components/ds/DsAlert.vue';
@@ -24,7 +26,8 @@ import AppShell from '../../layouts/AppShell.vue';
 import { dealershipId } from '../../session';
 import { toneBadge } from '../inventory/inventory';
 import { showPhone } from '../customers/customer';
-import { APPROVAL, JOB_STATUS, PAY_TYPE, PAYMENT_METHOD, RO_STATUS, RO_TONE, type RoDetail, type RoFeeForm, type RoJobForm, type ServiceOptions } from './service';
+import { APPROVAL, CLAIM_STATUS, JOB_STATUS, PAID_BY, PAY_TYPE, PAYMENT_METHOD, RO_STATUS, RO_TONE, type RoClaimForm, type RoDetail, type RoFeeForm, type RoJobForm,
+  type ServiceOptions } from './service';
 
 const route = useRoute();
 const id = computed(() => String(route.params.id));
@@ -37,7 +40,7 @@ const busy = ref('');
 const pdf = useTemplateRef<InstanceType<typeof PdfPreview>>('pdf');
 
 // the editable copy of the RO; saved as a whole
-const form = reactive({ mileageIn: '', mileageOut: '', promisedAt: '', jobs: [] as RoJobForm[], fees: [] as RoFeeForm[] });
+const form = reactive({ mileageIn: '', mileageOut: '', promisedAt: '', jobs: [] as RoJobForm[], fees: [] as RoFeeForm[], claim: null as RoClaimForm | null });
 const snapshot = ref('');
 const formJson = () => JSON.stringify(form);
 const dirty = computed(() => !!detail.value && formJson() !== snapshot.value);
@@ -47,9 +50,18 @@ function show(d: RoDetail) {
   Object.assign(form, {
     mileageIn: d.ro.mileageIn?.toString() ?? '', mileageOut: d.ro.mileageOut?.toString() ?? '', promisedAt: d.ro.promisedAt ?? '',
     jobs: structuredClone(d.jobs), fees: structuredClone(d.fees),
+    claim: d.claim ? { providerId: d.claim.providerId, providerName: '', contractNumber: d.claim.contractNumber, authorizationNumber: d.claim.authorizationNumber,
+      authorizedAmount: d.claim.authorizedAmount, deductible: d.claim.deductible } : null,
   });
   snapshot.value = formJson();
   errors.value = {};
+}
+
+// photos save on their own: take only the photos from the answer, so unsaved edits on the form stay
+const photosOf = (j: RoJobForm, kind: 'cause' | 'correction') => detail.value?.jobs.find((x) => x.id === j.id)?.photos?.[kind] ?? [];
+function photosChanged(d: RoDetail) {
+  if (!detail.value) return;
+  detail.value = { ...detail.value, jobs: detail.value.jobs.map((x) => ({ ...x, photos: d.jobs.find((y) => y.id === x.id)?.photos })) };
 }
 
 async function load() {
@@ -62,6 +74,7 @@ async function load() {
     ]);
     options.value = o;
     show(d);
+    if (d.canWrite) void loadVendors();
   } catch (err) {
     loadError.value = err instanceof ApiError && err.status === 404 ? 'This repair order was not found.' : "Couldn't load the repair order. Try again.";
   }
@@ -73,11 +86,27 @@ const internal = computed(() => ro.value?.roType === 'internal');
 const canWrite = computed(() => !!detail.value?.canWrite);
 const editable = computed(() => canWrite.value && ['estimate', 'open', 'completed'].includes(ro.value?.status ?? ''));
 const storyOpen = computed(() => !canWrite.value && ['estimate', 'open', 'completed'].includes(ro.value?.status ?? ''));
-const totals = computed(() => roTotals(form.jobs, form.fees, ro.value?.taxRate ?? '0'));
+const totals = computed(() => roTotals(form.jobs, form.fees, ro.value?.taxRate ?? '0', form.claim?.deductible || '0'));
+const hasClaimJobs = computed(() => form.jobs.some((j) => j.payType === 'service_contract'));
+// a job paid by a service contract needs the contract's details: start them when the first such job appears
+watch(hasClaimJobs, (yes) => {
+  if (yes && !form.claim) form.claim = { providerId: null, providerName: '', contractNumber: '', authorizationNumber: '', authorizedAmount: null, deductible: '0' };
+});
+
+// vendors: the shops sublet work goes to, and the service-contract companies
+const NEW = '__new';
+const vendors = ref<Record<string, string>>({});
+async function loadVendors() {
+  const list = await api<{ id: string; name: string }[]>('/api/vendors', { dealershipId: dealershipId.value }).catch(() => []);
+  vendors.value = Object.fromEntries(list.map((v) => [v.id, v.name]));
+}
+const vendorOptions = (newLabel: string) => ({ ...vendors.value, [NEW]: newLabel });
+const addSublet = (j: RoJobForm) => j.sublets.push({ vendorId: null, vendorName: '', description: '', invoiceNo: '', cost: '', price: '' });
 const overApproved = computed(() => !internal.value && !!ro.value && ro.value.status !== 'estimate'
   && money(totals.value.total).gt(money(ro.value.authorizedAmount ?? '0')));
 const techOptions = computed(() => ({ '': 'Not assigned', ...Object.fromEntries((options.value?.technicians ?? []).map((t) => [t.id, t.name])) }));
 const payTypes = computed(() => Object.fromEntries(Object.entries(PAY_TYPE).filter(([k]) => (k === 'internal') === internal.value)) as Record<string, string>);
+const noCharge = (j: RoJobForm) => !internal.value && j.payType !== 'customer' && j.payType !== 'service_contract';
 const vehicleLine = computed(() => {
   const v = detail.value?.vehicle;
   return v ? [v.modelYear, v.make, v.model, v.trim].filter(Boolean).join(' ') : '';
@@ -87,6 +116,7 @@ function addJob() {
   form.jobs.push({
     payType: internal.value ? 'internal' : 'customer', status: internal.value ? 'approved' : 'recommended', complaint: '', cause: '', correction: '',
     hours: '', rate: (internal.value ? options.value?.rates.internal : options.value?.rates.customer) ?? '', technicianId: null, declinedReason: '', parts: [],
+    sublets: [],
   });
 }
 const addPart = (j: RoJobForm) => j.parts.push({ partNumber: '', description: '', quantity: '1', unitCost: '', unitPrice: '', taxable: true });
@@ -139,14 +169,20 @@ const addFee = () => form.fees.push({ code: 'shop_supplies', description: '', am
 const body = () => ({
   mileageIn: form.mileageIn ? Number(form.mileageIn) : null, mileageOut: form.mileageOut ? Number(form.mileageOut) : null, promisedAt: form.promisedAt || null,
   jobs: form.jobs.map((j) => ({ ...j, hours: j.hours || '0', rate: j.rate || '0', technicianId: j.technicianId || null,
-    parts: j.parts.map((p) => ({ ...p, unitCost: p.unitCost || '0' })) })),
+    parts: j.parts.map((p) => ({ ...p, unitCost: p.unitCost || '0' })),
+    sublets: j.sublets.map((x) => ({ vendorId: x.vendorId || null, vendorName: x.vendorId ? '' : x.vendorName, description: x.description, invoiceNo: x.invoiceNo,
+      cost: x.cost || '0', price: x.price || '0' })) })),
   fees: form.fees,
+  claim: hasClaimJobs.value && form.claim
+    ? { ...form.claim, providerName: form.claim.providerId ? '' : form.claim.providerName, authorizedAmount: form.claim.authorizedAmount || null, deductible: form.claim.deductible || '0' }
+    : null,
 });
 
 const MESSAGES: Record<string, string> = {
   ro_locked: 'This repair order is invoiced: it can no longer change.', wrong_status: 'This step was already taken. The page is up to date now.',
   nothing_approved: 'Approve at least one job first.', over_approved: 'The total is more than the customer approved. Record their approval again first.',
   incomplete: 'Every job needs a decision, and each approved job needs its cause and correction.', not_allowed: "Your role can't do that.",
+  over_claim_authorized: 'The claim is more than the contract company authorized. Get a new authorization, or move work to customer pay.',
 };
 function fail(err: unknown) {
   if (err instanceof ApiError && err.issues?.length) errors.value = Object.fromEntries(err.issues.map((i: Issue) => [i.path, i.message]));
@@ -160,7 +196,9 @@ async function save() {
   error.value = '';
   errors.value = {};
   try {
+    const newVendor = form.jobs.some((j) => j.sublets.some((x) => !x.vendorId)) || (!!form.claim && !form.claim.providerId);
     show(await api<RoDetail>(`/api/service/ros/${id.value}`, { dealershipId: dealershipId.value, body: body() }));
+    if (newVendor) void loadVendors();
     return true;
   } catch (err) {
     fail(err);
@@ -202,6 +240,18 @@ function openPayment() {
 }
 async function takePayment() {
   if (await step('payments', { method: payment.method, amount: payment.amount, reference: payment.reference })) payment.open = false;
+}
+
+// the contract company paid the claim
+const claimPay = reactive({ open: false, amount: '', method: 'check', reference: '', note: '' });
+const CLAIM_METHODS = { check: 'Check', ach: 'Bank transfer (ACH)', credit_card: 'Card' };
+const claimShort = computed(() => !!claimPay.amount && money(claimPay.amount).lt(money(detail.value?.totals.claimNet ?? '0')));
+function openClaimPay() {
+  Object.assign(claimPay, { open: true, amount: detail.value?.totals.claimNet ?? '', method: 'check', reference: '', note: '' });
+  errors.value = {};
+}
+async function payClaim() {
+  if (await step('claim-payment', { amount: claimPay.amount, method: claimPay.method, reference: claimPay.reference, note: claimShort.value ? claimPay.note : '' })) claimPay.open = false;
 }
 
 // technicians: cause and correction, one job at a time
@@ -255,6 +305,7 @@ const jobErr = (i: number, field: string) => errors.value[`jobs.${i}.${field}`];
             <DsButton v-if="ro.status === 'completed'" variant="outline" :loading="busy === 'reopen'" @click="step('reopen')">Reopen</DsButton>
             <DsButton v-if="ro.status === 'completed'" icon="finalize" :loading="busy === 'invoice'" @click="step('invoice')">{{ internal ? 'Post to the car' : 'Invoice' }}</DsButton>
             <DsButton v-if="ro.status === 'invoiced'" icon="loans" @click="openPayment">Take payment</DsButton>
+            <DsButton v-if="detail.claim?.status === 'submitted'" variant="outline" @click="openClaimPay">Claim paid</DsButton>
             <DsButton v-if="editable" variant="text" theme="danger" @click="voidOpen = true">Void</DsButton>
           </template>
         </div>
@@ -281,12 +332,18 @@ const jobErr = (i: number, field: string) => errors.value[`jobs.${i}.${field}`];
                     @update:model-value="j.technicianId = $event || null" />
                 </div>
                 <div v-if="j.status === 'declined'" class="col-12"><DsInput v-model="j.declinedReason" label="Why declined" :maxlength="200" /></div>
-                <div class="col-12 lg:col-6"><DsInput v-model="j.cause" label="Cause (what was found)" :rows="2" :maxlength="2000" :error="jobErr(i, 'cause')" /></div>
-                <div class="col-12 lg:col-6"><DsInput v-model="j.correction" label="Correction (what was done)" :rows="2" :maxlength="2000" :error="jobErr(i, 'correction')" /></div>
+                <div class="col-12 lg:col-6">
+                  <DsInput v-model="j.cause" label="Cause (what was found)" :rows="2" :maxlength="2000" :error="jobErr(i, 'cause')" />
+                  <JobPhotos :ro-id="ro.id" :job-id="j.id" kind="cause" :ids="photosOf(j, 'cause')" :can-edit="true" @changed="photosChanged" />
+                </div>
+                <div class="col-12 lg:col-6">
+                  <DsInput v-model="j.correction" label="Correction (what was done)" :rows="2" :maxlength="2000" :error="jobErr(i, 'correction')" />
+                  <JobPhotos :ro-id="ro.id" :job-id="j.id" kind="correction" :ids="photosOf(j, 'correction')" :can-edit="true" @changed="photosChanged" />
+                </div>
                 <div class="col-6 lg:col-3"><DsInput v-model="j.hours" label="Labor hours" inputmode="decimal" :maxlength="6" :error="jobErr(i, 'hours')" /></div>
                 <div class="col-6 lg:col-3"><DsMoney v-model="j.rate" label="Rate per hour" :error="jobErr(i, 'rate')" /></div>
                 <div class="col-12 lg:col-6 d-flex align-items-end pb-2">
-                  <span class="fg-3">Labor {{ formatMoney(lineLabor(j)) }}<template v-if="j.payType !== 'customer' && !internal"> · no charge</template></span>
+                  <span class="fg-3">Labor {{ formatMoney(lineLabor(j)) }}<template v-if="noCharge(j)"> · no charge</template><template v-if="j.payType === 'service_contract'"> · billed to the contract</template></span>
                 </div>
               </div>
 
@@ -305,10 +362,30 @@ const jobErr = (i: number, field: string) => errors.value[`jobs.${i}.${field}`];
                 </div>
               </div>
               <div v-if="j.parts.length" class="small fg-3 mb-2">Part #, description, quantity, cost each, price each</div>
+              <template v-if="j.sublets.length">
+                <h3 class="h6 mt-4 mb-2">Sublet (sent to another shop)</h3>
+                <div v-for="(x, xi) in j.sublets" :key="xi" class="row g-2 align-items-start mb-2">
+                  <div class="col-12 lg:col-3">
+                    <DsSelect :model-value="x.vendorId ?? NEW" label="Shop" hide-label :options="vendorOptions('New shop…')"
+                      @update:model-value="x.vendorId = $event === NEW ? null : $event" />
+                    <DsInput v-if="!x.vendorId" v-model="x.vendorName" class="mt-2" label="Shop name" hide-label placeholder="Shop name" :maxlength="100"
+                      :error="jobErr(i, `sublets.${xi}.vendorName`)" />
+                  </div>
+                  <div class="col-12 lg:col-3"><DsInput v-model="x.description" label="Work done" hide-label placeholder="Work done" :maxlength="200" :error="jobErr(i, `sublets.${xi}.description`)" /></div>
+                  <div class="col-4 lg:col-2"><DsInput v-model="x.invoiceNo" label="Their invoice #" hide-label placeholder="Their invoice #" :maxlength="50" /></div>
+                  <div class="col-4 lg:col-2"><DsMoney v-model="x.cost" label="They charge us" hide-label :error="jobErr(i, `sublets.${xi}.cost`)" /></div>
+                  <div class="col-4 lg:col-1"><DsMoney v-model="x.price" label="We charge" hide-label :error="jobErr(i, `sublets.${xi}.price`)" /></div>
+                  <div class="col-12 lg:col-1 d-flex justify-content-end">
+                    <DsButton variant="text" theme="danger" size="sm" icon="delete" :aria-label="`Remove sublet ${xi + 1}`" @click="j.sublets.splice(xi, 1)" />
+                  </div>
+                </div>
+                <div class="small fg-3 mb-2">Shop, work done, their invoice #, what they charge us, what we charge{{ internal ? ' (a lot car gets their cost)' : '' }}</div>
+              </template>
               <div class="d-flex flex-wrap justify-content-between gap-2 mt-2">
                 <div class="d-flex flex-wrap gap-2">
                   <DsButton variant="outline" size="sm" icon="parts" @click="openPicker(j)">From parts</DsButton>
                   <DsButton variant="outline" size="sm" icon="add" @click="addPart(j)">Add part</DsButton>
+                  <DsButton variant="outline" size="sm" icon="add" @click="addSublet(j)">Add sublet</DsButton>
                 </div>
                 <DsButton v-if="form.jobs.length > 1" variant="text" theme="danger" size="sm" @click="form.jobs.splice(i, 1)">Remove job</DsButton>
               </div>
@@ -323,23 +400,61 @@ const jobErr = (i: number, field: string) => errors.value[`jobs.${i}.${field}`];
               <p class="mb-2"><strong>Complaint:</strong> {{ j.complaint }}</p>
               <template v-if="storyOpen && j.status !== 'declined'">
                 <div class="row g-3">
-                  <div class="col-12 lg:col-6"><DsInput v-model="j.cause" label="Cause (what was found)" :rows="3" :maxlength="2000" /></div>
-                  <div class="col-12 lg:col-6"><DsInput v-model="j.correction" label="Correction (what was done)" :rows="3" :maxlength="2000" /></div>
+                  <div class="col-12 lg:col-6">
+                    <DsInput v-model="j.cause" label="Cause (what was found)" :rows="3" :maxlength="2000" />
+                    <JobPhotos :ro-id="ro.id" :job-id="j.id" kind="cause" :ids="photosOf(j, 'cause')" :can-edit="true" @changed="photosChanged" />
+                  </div>
+                  <div class="col-12 lg:col-6">
+                    <DsInput v-model="j.correction" label="Correction (what was done)" :rows="3" :maxlength="2000" />
+                    <JobPhotos :ro-id="ro.id" :job-id="j.id" kind="correction" :ids="photosOf(j, 'correction')" :can-edit="true" @changed="photosChanged" />
+                  </div>
                 </div>
                 <DsButton class="mt-2" size="sm" :loading="busy === `story-${j.id}`" @click="saveStory(j)">Save notes</DsButton>
               </template>
               <template v-else>
                 <p v-if="j.cause" class="mb-2"><strong>Cause:</strong> {{ j.cause }}</p>
+                <JobPhotos :ro-id="ro.id" :job-id="j.id" kind="cause" :ids="photosOf(j, 'cause')" :can-edit="false" @changed="photosChanged" />
                 <p v-if="j.correction" class="mb-2"><strong>Correction:</strong> {{ j.correction }}</p>
+                <JobPhotos :ro-id="ro.id" :job-id="j.id" kind="correction" :ids="photosOf(j, 'correction')" :can-edit="false" @changed="photosChanged" />
               </template>
               <p v-if="j.declinedReason" class="small fg-3 mb-2">Declined: {{ j.declinedReason }}</p>
               <ul class="list-unstyled small mb-0">
                 <li v-if="Number(j.hours)">{{ j.hours }} h labor<template v-if="canWrite"> · {{ formatMoney(lineLabor(j)) }}</template></li>
                 <li v-for="(p, pi) in j.parts" :key="pi">{{ p.quantity }} × {{ [p.partNumber, p.description].filter(Boolean).join(' ') }}<template v-if="canWrite"> · {{ formatMoney(linePrice(p)) }}</template></li>
+                <li v-for="(x, xi) in j.sublets" :key="`s${xi}`">Sublet: {{ x.description }} ({{ x.vendorName }})<template v-if="canWrite"> · {{ formatMoney(internal ? x.cost : x.price) }}</template></li>
               </ul>
             </template>
           </DsCard>
           <div v-if="editable"><DsButton variant="outline" icon="add" @click="addJob">Add job</DsButton></div>
+
+          <DsCard v-if="!internal && form.claim && (hasClaimJobs || detail.claim)" title="Service contract">
+            <div v-if="editable" class="row g-3">
+              <div class="col-12 lg:col-6">
+                <DsSelect :model-value="form.claim.providerId ?? NEW" label="Contract company" :options="vendorOptions('New company…')"
+                  @update:model-value="form.claim.providerId = $event === NEW ? null : $event" />
+                <DsInput v-if="!form.claim.providerId" v-model="form.claim.providerName" class="mt-2" label="Company name" hide-label placeholder="Company name"
+                  :maxlength="100" :error="errors['claim.providerName']" />
+              </div>
+              <div class="col-12 lg:col-6"><DsInput v-model="form.claim.contractNumber" label="Contract #" :maxlength="50" :error="errors['claim.contractNumber']" required /></div>
+              <div class="col-12 lg:col-4"><DsInput v-model="form.claim.authorizationNumber" label="Authorization #" :maxlength="50" /></div>
+              <div class="col-6 lg:col-4">
+                <DsMoney :model-value="form.claim.authorizedAmount ?? ''" label="Amount authorized" :error="errors['claim.authorizedAmount']"
+                  @update:model-value="form.claim.authorizedAmount = $event || null" />
+              </div>
+              <div class="col-6 lg:col-4"><DsMoney v-model="form.claim.deductible" label="Deductible (customer pays)" :error="errors['claim.deductible']" /></div>
+              <p class="col-12 small fg-3 mb-0">Jobs set to "Service contract" are billed to the company at their price. Call in the claim and write down the authorization before the work.</p>
+            </div>
+            <template v-else-if="detail.claim">
+              <p class="mb-1">{{ detail.claim.providerName }} · contract <span class="id">{{ detail.claim.contractNumber }}</span>
+                <template v-if="detail.claim.authorizationNumber"> · authorization <span class="id">{{ detail.claim.authorizationNumber }}</span></template></p>
+              <p class="mb-1">
+                <DsBadge v-bind="toneBadge(detail.claim.status === 'submitted' ? 'warning' : detail.claim.status === 'short_paid' ? 'danger' : 'neutral')">{{ CLAIM_STATUS[detail.claim.status] ?? detail.claim.status }}</DsBadge>
+                <span class="ms-2">Billed {{ formatMoney(detail.totals.claimNet) }}</span>
+                <template v-if="detail.claim.paidAmount"> · paid {{ formatMoney(detail.claim.paidAmount) }} on {{ detail.claim.paidAt }}</template>
+              </p>
+              <p v-if="detail.claim.note" class="small fg-3 mb-0">{{ detail.claim.note }}</p>
+            </template>
+          </DsCard>
 
           <DsCard v-if="!internal && (editable || form.fees.length)" title="Shop fees">
             <template v-if="editable">
@@ -383,21 +498,25 @@ const jobErr = (i: number, field: string) => errors.value[`jobs.${i}.${field}`];
             <dl v-if="internal" class="mb-0">
               <div class="d-flex justify-content-between"><dt class="fw-normal">Labor (internal rate)</dt><dd class="mb-1">{{ formatMoney(totals.shopLabor) }}</dd></div>
               <div class="d-flex justify-content-between"><dt class="fw-normal">Parts (cost)</dt><dd class="mb-1">{{ formatMoney(totals.shopParts) }}</dd></div>
+              <div v-if="Number(totals.shopSublet)" class="d-flex justify-content-between"><dt class="fw-normal">Sublet (cost)</dt><dd class="mb-1">{{ formatMoney(totals.shopSublet) }}</dd></div>
               <div class="d-flex justify-content-between fw-semibold"><dt>Added to the car's cost</dt><dd class="mb-0">{{ formatMoney(totals.shopTotal) }}</dd></div>
             </dl>
             <dl v-else class="mb-0">
               <div class="d-flex justify-content-between"><dt class="fw-normal">Labor</dt><dd class="mb-1">{{ formatMoney(totals.labor) }}</dd></div>
               <div class="d-flex justify-content-between"><dt class="fw-normal">Parts</dt><dd class="mb-1">{{ formatMoney(totals.parts) }}</dd></div>
+              <div v-if="Number(totals.sublet)" class="d-flex justify-content-between"><dt class="fw-normal">Sublet</dt><dd class="mb-1">{{ formatMoney(totals.sublet) }}</dd></div>
               <div v-if="Number(totals.fees)" class="d-flex justify-content-between"><dt class="fw-normal">Shop fees</dt><dd class="mb-1">{{ formatMoney(totals.fees) }}</dd></div>
               <div class="d-flex justify-content-between"><dt class="fw-normal">Sales tax ({{ Number(ro.taxRate) }} %)</dt><dd class="mb-1">{{ formatMoney(totals.tax) }}</dd></div>
+              <div v-if="Number(totals.claimTotal)" class="d-flex justify-content-between"><dt class="fw-normal">Deductible</dt><dd class="mb-1">{{ formatMoney(totals.deductible) }}</dd></div>
               <div class="d-flex justify-content-between fw-semibold"><dt>Total</dt><dd class="mb-1">{{ formatMoney(totals.total) }}</dd></div>
+              <div v-if="Number(totals.claimTotal)" class="d-flex justify-content-between small fg-3"><dt class="fw-normal">Billed to the contract</dt><dd class="mb-1">{{ formatMoney(totals.claimNet) }}</dd></div>
               <div v-if="Number(totals.pending)" class="d-flex justify-content-between small fg-3"><dt class="fw-normal">Waiting for approval</dt><dd class="mb-1">{{ formatMoney(totals.pending) }}</dd></div>
               <template v-if="['invoiced', 'closed'].includes(ro.status)">
                 <div class="d-flex justify-content-between"><dt class="fw-normal">Paid</dt><dd class="mb-1">{{ formatMoney(detail.paid) }}</dd></div>
                 <div class="d-flex justify-content-between fw-semibold"><dt>Balance due</dt><dd class="mb-0">{{ formatMoney(detail.balance) }}</dd></div>
               </template>
             </dl>
-            <p v-if="!internal" class="small fg-3 mt-3 mb-0">Labor isn't taxed. Parts and taxed fees are.</p>
+            <p v-if="!internal" class="small fg-3 mt-3 mb-0">Labor and sublet aren't taxed. Parts and taxed fees are.</p>
           </DsCard>
 
           <DsCard v-if="!internal && ro.authorizedAt" title="Customer approval">
@@ -408,7 +527,7 @@ const jobErr = (i: number, field: string) => errors.value[`jobs.${i}.${field}`];
           <DsCard v-if="detail.payments.length" title="Payments">
             <ul class="list-unstyled vstack gap-2 mb-0">
               <li v-for="p in detail.payments" :key="p.id">
-                <div class="d-flex justify-content-between"><span>{{ PAYMENT_METHOD[p.method] ?? p.method }}<template v-if="p.processor_ref"> #{{ p.processor_ref }}</template></span><span>{{ formatMoney(p.amount) }}</span></div>
+                <div class="d-flex justify-content-between"><span>{{ PAID_BY[p.method] ?? p.method }}<template v-if="p.processor_ref"> #{{ p.processor_ref }}</template></span><span>{{ formatMoney(p.amount) }}</span></div>
                 <div class="small fg-3">{{ formatMoment(p.received_at) }}<template v-if="p.received_by"> · {{ p.received_by }}</template></div>
               </li>
             </ul>
@@ -432,11 +551,25 @@ const jobErr = (i: number, field: string) => errors.value[`jobs.${i}.${field}`];
       <form id="pay-form" class="vstack gap-3" @submit.prevent="takePayment">
         <DsMoney v-model="payment.amount" label="Amount" :hint="`Balance due ${formatMoney(detail?.balance)}`" :error="errors.amount" required />
         <DsSelect v-model="payment.method" label="Paid by" :options="PAYMENT_METHOD" />
-        <DsInput v-model="payment.reference" label="Check # / reference" :maxlength="50" />
+        <DsInput v-model="payment.reference" :label="payment.method === 'financing' ? 'Finance company and approval #' : 'Card last 4 / reference'" :maxlength="50" />
       </form>
       <template #footer>
         <DsButton variant="text" theme="secondary" @click="payment.open = false">Cancel</DsButton>
         <DsButton type="submit" form="pay-form" :loading="busy === 'payments'">Take payment</DsButton>
+      </template>
+    </DsModal>
+
+    <DsModal v-model="claimPay.open" title="The contract company paid" size="sm">
+      <form id="claim-pay-form" class="vstack gap-3" @submit.prevent="payClaim">
+        <DsMoney v-model="claimPay.amount" label="Amount received" :hint="`Billed ${formatMoney(detail?.totals.claimNet)}`" :error="errors.amount" required />
+        <DsSelect v-model="claimPay.method" label="Paid by" :options="CLAIM_METHODS" />
+        <DsInput v-model="claimPay.reference" label="Check # / reference" :maxlength="50" />
+        <DsInput v-if="claimShort" v-model="claimPay.note" label="Why they paid less" :maxlength="200" :error="errors.note" required
+          hint="The rest is written off as a claim short-pay." />
+      </form>
+      <template #footer>
+        <DsButton variant="text" theme="secondary" @click="claimPay.open = false">Cancel</DsButton>
+        <DsButton type="submit" form="claim-pay-form" :loading="busy === 'claim-payment'">Record payment</DsButton>
       </template>
     </DsModal>
 

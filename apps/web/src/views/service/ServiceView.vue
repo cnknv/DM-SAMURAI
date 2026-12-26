@@ -23,7 +23,7 @@ interface Row {
   customer_name: string | null; stock_number: string | null; vehicle: string; awaiting_approval: number; technicians: string | null;
   [key: string]: unknown;
 }
-const FILTERS = { mine: 'My jobs', active: 'Active', estimate: 'Estimates', open: 'In the shop', completed: 'Work done', invoiced: 'Unpaid', closed: 'Closed', all: 'All' } as const;
+const FILTERS = { mine: 'My jobs', active: 'Active', estimate: 'Estimates', open: 'In the shop', completed: 'Work done', invoiced: 'Unpaid', claims: 'Claims unpaid', closed: 'Closed', all: 'All' } as const;
 const COLUMNS = [
   { key: 'ro_number', label: 'RO' }, { key: 'who', label: 'Customer' }, { key: 'vehicle', label: 'Vehicle' }, { key: 'technicians', label: 'Technician' },
   { key: 'status', label: 'Status' }, { key: 'promised_at', label: 'Promised' }, { key: 'grand_total', label: 'Invoice', align: 'end' as const },

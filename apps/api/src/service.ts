@@ -6,7 +6,10 @@
 // sales tax; each payment moves it from the charge account to cash. An internal RO adds its cost (labor at the internal
 // rate, parts at cost) to the car's cost, against in-house recon clearing.
 // Parts from the catalog (parts.ts) link to it; stocked ones come off the shelf when the RO is invoiced.
-// Not yet: appointments, inspections, sublet, service-contract claims, add-to-loan, clock times.
+// Sublet: work sent to another shop. Its price is charged like labor; its cost is owed to that shop (vendors payable).
+// Service-contract jobs are billed to the contract company as one claim per RO; the customer pays the deductible.
+// Customers pay by cash, credit card or an outside finance company; service never goes on a buy-here-pay-here loan.
+// Appointments: appointments.ts. Not yet: inspections, clock times.
 import { money, toCents } from '@dmsamurai/shared/money';
 import { JOB_STATUSES, PAY_TYPES, roTotals, lineLabor, linePrice, type RoJob } from '@dmsamurai/shared/ro';
 import { VIN } from '@dmsamurai/shared/vin';
@@ -14,21 +17,30 @@ import { formatPhone } from '@dmsamurai/shared/phone';
 import type { DB } from '@dmsamurai/shared/db-types';
 import type { FastifyInstance } from 'fastify';
 import { sql, type Kysely } from 'kysely';
+import sharp from 'sharp';
+import type { PDFImage } from 'pdf-lib';
 import { z } from 'zod';
 import { createCustomer, CustomerInput } from './customers.js';
 import { has, outbox, requireRole, today } from './deals.js';
-import { takeFromStock } from './parts.js';
+import { takeFromStock, vendorFor } from './parts.js';
 import { kysely } from './kysely.js';
 import { embedLogo, letterhead, loadDealer, sendPdf, title } from './paperwork.js';
 import { Pdf, usd } from './pdf.js';
-import { HttpError, inDealership, type Staff } from './tenant.js';
+import { toWebp } from './photos.js';
+import { files } from './storage.js';
+import { HttpError, inDealership, requireSession, type Staff } from './tenant.js';
 import { amount, badInput } from './validate.js';
 
 const WRITERS = ['owner', 'manager', 'service_advisor', 'office']; // write ROs, take payments
 const VIEWERS = [...WRITERS, 'technician'];                          // technicians also write their cause and correction
 const EDITABLE = ['estimate', 'open', 'completed'];
+const MAX_JOB_PHOTOS = 5;                // per job, for the cause and again for the correction
+const PHOTO_KINDS = ['cause', 'correction'] as const;
+const PHOTO_SIZES = ['large', 'thumb'] as const;
+const photoKeys = (d: string, ro: string, p: string) => PHOTO_SIZES.map((s) => `ro-photos/${d}/${ro}/${p}-${s}.webp`);
 const FEE_CODES = { shop_supplies: 'Shop supplies', hazmat: 'Hazardous waste disposal', diagnostic: 'Diagnostic fee', inspection: 'State inspection', other: 'Other' } as const;
-export const RO_PAYMENT_METHODS = ['cash', 'check', 'debit_card', 'credit_card', 'ach'] as const;
+// Service is never put on a buy-here-pay-here loan. 'financing' = an outside finance company paid the bill; the reference is their approval #.
+export const RO_PAYMENT_METHODS = ['cash', 'credit_card', 'financing'] as const;
 const APPROVAL_METHODS = ['in_person', 'phone_recorded', 'text', 'email', 'signature'] as const;
 
 const UUID = z.guid();
@@ -53,6 +65,7 @@ const NewRo = z.object({
   mileageIn: mileage,
   promisedAt: localTime,
   concern: text(1000).min(1, 'what the customer says is wrong, or the work to do'),
+  appointmentId: UUID.nullable().optional(), // the appointment this visit was booked as: it becomes 'converted'
 }).superRefine((v, ctx) => {
   if (v.roType === 'internal') {
     if (!v.inventoryUnitId) ctx.addIssue({ code: 'custom', path: ['inventoryUnitId'], message: 'pick the car' });
@@ -71,6 +84,22 @@ const Part = z.object({
   unitPrice: price,
   taxable: z.boolean().default(true),
 });
+const Sublet = z.object({
+  vendorId: UUID.nullable().default(null), // a vendor we have …
+  vendorName: text(100).default(''),        // … or a new one
+  description: text(200).min(1, 'required'),
+  invoiceNo: text(50).default(''),
+  cost: price,
+  price,
+}).refine((v) => v.vendorId || v.vendorName, { path: ['vendorName'], message: 'which shop' });
+const Claim = z.object({
+  providerId: UUID.nullable().default(null),
+  providerName: text(100).default(''),
+  contractNumber: text(50).min(1, 'required'),
+  authorizationNumber: text(50).default(''),
+  authorizedAmount: price.nullable().default(null),
+  deductible: price.default('0'),
+}).refine((v) => v.providerId || v.providerName, { path: ['providerName'], message: 'which company' });
 const Job = z.object({
   id: UUID.optional(),
   payType: z.enum(PAY_TYPES),
@@ -83,6 +112,7 @@ const Job = z.object({
   technicianId: UUID.nullable().optional(),
   declinedReason: text(200).default(''),
   parts: z.array(Part).max(50).default([]),
+  sublets: z.array(Sublet).max(10).default([]),
 });
 const RoUpdate = z.object({
   mileageIn: mileage,
@@ -95,15 +125,18 @@ const RoUpdate = z.object({
     amount: price,
     taxable: z.boolean().default(true),
   })).max(10).default([]),
+  claim: Claim.nullable().default(null), // the service contract that pays the service_contract jobs
 });
 const ListQuery = z.object({
-  status: z.enum(['active', 'estimate', 'open', 'completed', 'invoiced', 'closed', 'all']).default('active'),
+  status: z.enum(['active', 'estimate', 'open', 'completed', 'invoiced', 'closed', 'claims', 'all']).default('active'),
   q: text(50).optional(),
+  customerId: UUID.optional(), // one customer's repairs (their page)
+  vehicleId: UUID.optional(),  // one car's repairs, recon and after the sale (its inventory page)
   page: z.coerce.number().int().min(1).max(10_000).default(1),
 });
 const LIST_STATUSES: Record<string, string[] | null> = {
   active: ['estimate', 'open', 'completed', 'invoiced'], estimate: ['estimate'], open: ['open'], completed: ['completed'],
-  invoiced: ['invoiced'], closed: ['closed'], all: null,
+  invoiced: ['invoiced'], closed: ['closed'], claims: ['invoiced', 'closed'], all: null,
 };
 const PAGE = 25;
 
@@ -133,7 +166,7 @@ async function loadRo(k: Kysely<DB>, id: string, staff: Staff) {
       LEFT JOIN platform.app_user a ON a.id = ro.advisor_id
      WHERE ro.id = ${id}`.execute(k);
   if (!ro) throw new HttpError(404, 'not_found');
-  const [jobs, parts, fees, payments] = await Promise.all([
+  const [jobs, parts, fees, payments, sublets, claim, photos] = await Promise.all([
     sql<{ id: string; line_code: string; pay_type: RoJob['payType']; status: RoJob['status']; complaint: string | null; cause: string | null;
       correction: string | null; sold_hours: string | null; labor_rate: string | null; declined_reason: string | null; technician_id: string | null; technician: string | null }>`
       SELECT j.*, t.technician_id, concat_ws(' ', u.first_name, u.last_name) AS technician
@@ -149,6 +182,12 @@ async function loadRo(k: Kysely<DB>, id: string, staff: Staff) {
       SELECT p.id, p.method, p.amount, p.processor_ref, p.received_at, concat_ws(' ', u.first_name, u.last_name) AS received_by
         FROM service.ro_payment p LEFT JOIN platform.app_user u ON u.id = p.received_by
        WHERE p.repair_order_id = ${id} ORDER BY p.received_at`.execute(k).then((r) => r.rows),
+    k.selectFrom('service.sublet_line as s').innerJoin('service.ro_job as j', 'j.id', 's.ro_job_id').innerJoin('master.vendor as v', 'v.id', 's.vendor_id')
+      .where('j.repair_order_id', '=', id)
+      .select(['s.ro_job_id', 's.vendor_id', 'v.name as vendor_name', 'v.vendor_number', 's.description', 's.vendor_invoice_no', 's.cost', 's.price']).orderBy('s.id').execute(),
+    k.selectFrom('service.service_contract_claim as c').innerJoin('master.vendor as v', 'v.id', 'c.provider_vendor_id')
+      .where('c.repair_order_id', '=', id).selectAll('c').select(['v.name as provider_name', 'v.vendor_number']).executeTakeFirst(),
+    k.selectFrom('service.ro_job_photo').select(['id', 'ro_job_id', 'kind']).where('repair_order_id', '=', id).orderBy('created_at').execute(),
   ]);
   const seeCost = has(staff, WRITERS);
   const jobList = jobs.map((j) => ({
@@ -159,9 +198,14 @@ async function loadRo(k: Kysely<DB>, id: string, staff: Staff) {
       partId: p.part_id, stocked: !!p.is_stocked, onHand: p.on_hand, taxable: p.taxable, warrantyMonths: p.warranty_months, partNumber: p.part_number ?? '', description: p.description, quantity: p.quantity, unitPrice: p.unit_price,
       unitCost: seeCost ? money(p.unit_cost).toFixed(Math.max(2, money(p.unit_cost).decimalPlaces())) : '0',
     })),
+    sublets: sublets.filter((x) => x.ro_job_id === j.id).map((x) => ({
+      vendorId: x.vendor_id, vendorName: x.vendor_name, vendorNumber: x.vendor_number, description: x.description, invoiceNo: x.vendor_invoice_no ?? '',
+      cost: seeCost ? x.cost : '0', price: x.price,
+    })),
+    photos: Object.fromEntries(PHOTO_KINDS.map((kind) => [kind, photos.filter((p) => p.ro_job_id === j.id && p.kind === kind).map((p) => p.id)])),
   }));
   const feeList = fees.map((f) => ({ code: f.fee_code, description: f.description ?? '', amount: f.amount, taxable: f.taxable }));
-  const computed = roTotals(jobList, feeList, ro.tax_rate ?? '0');
+  const computed = roTotals(jobList, feeList, ro.tax_rate ?? '0', claim?.deductible ?? '0');
   // once invoiced, the figures on the invoice stand even if the rooftop's tax rate changes later
   const totals = ro.grand_total != null && ro.ro_type === 'customer' ? { ...computed, tax: ro.tax_total ?? '0', total: ro.grand_total } : computed;
   const paid = payments.reduce((a, p) => a.plus(money(p.amount)), money('0'));
@@ -176,6 +220,12 @@ async function loadRo(k: Kysely<DB>, id: string, staff: Staff) {
     customer: ro.customer_id
       ? { id: ro.customer_id, name: ro.customer_name, customerNumber: ro.customer_number, phone: ro.phone, email: ro.email } : null,
     jobs: jobList, fees: feeList, payments, totals, paid: toCents(paid), balance: toCents(money(totals.total).minus(paid)),
+    claim: claim ? {
+      id: claim.id, providerId: claim.provider_vendor_id, providerName: claim.provider_name, providerNumber: claim.vendor_number,
+      contractNumber: claim.contract_number, authorizationNumber: claim.authorization_number ?? '', authorizedAmount: claim.authorized_amount,
+      deductible: claim.deductible, status: claim.status, submittedAt: claim.submitted_at, paidAmount: claim.paid_amount, paidAt: claim.paid_at,
+      note: claim.denial_reason,
+    } : null,
     canWrite: seeCost,
   };
 }
@@ -201,7 +251,7 @@ async function post(k: Kysely<DB>, e: { dealershipId: string; journal: string; d
   }))).execute();
 }
 
-async function technicians(k: Kysely<DB>) {
+export async function technicians(k: Kysely<DB>) {
   return k.selectFrom('platform.user_role as ur').innerJoin('platform.role as r', 'r.id', 'ur.role_id').innerJoin('platform.app_user as u', 'u.id', 'ur.user_id')
     .where('r.code', '=', 'technician').where('u.is_active', '=', true)
     .select(['u.id', sql<string>`concat_ws(' ', u.first_name, u.last_name)`.as('name')]).orderBy('u.first_name').execute();
@@ -218,13 +268,16 @@ export function registerServiceRoutes(app: FastifyInstance) {
   app.get('/api/service/ros', async (req, reply) => {
     const parsed = ListQuery.safeParse(req.query);
     if (!parsed.success) return badInput(reply, parsed.error);
-    const { status, q, page } = parsed.data;
+    const { status, q, customerId, vehicleId, page } = parsed.data;
     return inDealership(req, async (db, staff) => {
       requireRole(staff, VIEWERS);
       const k = kysely(db);
       const statuses = LIST_STATUSES[status];
       const like = q ? `%${q.replace(/[\\%_]/g, '\\$&')}%` : null;
       const where = sql`WHERE (${statuses}::text[] IS NULL OR ro.status = ANY(${statuses}::text[]))
+        AND (${customerId ?? null}::uuid IS NULL OR ro.customer_id = ${customerId ?? null}::uuid)
+        AND (${vehicleId ?? null}::uuid IS NULL OR ro.vehicle_id = ${vehicleId ?? null}::uuid)
+        AND (${status !== 'claims'} OR EXISTS (SELECT 1 FROM service.service_contract_claim cl WHERE cl.repair_order_id = ro.id AND cl.status = 'submitted'))
         AND (${like}::text IS NULL OR ro.ro_number ILIKE ${like} OR v.vin ILIKE ${like} OR c.display_name ILIKE ${like}
              OR iu.stock_number ILIKE ${like} OR concat_ws(' ', v.model_year, v.make, v.model) ILIKE ${like})`;
       const from = sql`FROM service.repair_order ro JOIN master.vehicle v ON v.id = ro.vehicle_id
@@ -352,11 +405,18 @@ export function registerServiceRoutes(app: FastifyInstance) {
           .where('end_date', 'is', null).executeTakeFirst();
         if (!owns) await k.insertInto('master.vehicle_ownership').values({ vehicle_id: vehicleId, customer_id: customerId }).execute();
       }
+      // the customer's appointment, still open, for this customer: the RO points at it and it's done
+      const appt = v.appointmentId && customerId
+        ? await k.updateTable('service.service_appointment').set({ status: 'converted', vehicle_id: vehicleId, updated_at: sql`now()` })
+          .where('id', '=', v.appointmentId).where('customer_id', '=', customerId).where('status', 'in', ['scheduled', 'confirmed', 'arrived'])
+          .returning('id').executeTakeFirst()
+        : undefined;
+      if (v.appointmentId && !appt) throw new HttpError(409, 'appointment_not_open');
       const { rows: [n] } = await sql<{ n: string }>`SELECT platform.next_document_number('repair_order')::text AS n`.execute(k);
       const rates = await laborRates(k);
       const ro = await k.insertInto('service.repair_order').values({
         dealership_id: staff.dealershipId, ro_number: `R${n!.n}`, ro_type: v.roType, customer_id: customerId, vehicle_id: vehicleId,
-        inventory_unit_id: unitId, advisor_id: staff.appUserId, status: 'estimate', mileage_in: v.mileageIn ?? null,
+        inventory_unit_id: unitId, appointment_id: appt?.id ?? null, advisor_id: staff.appUserId, status: 'estimate', mileage_in: v.mileageIn ?? null,
         promised_at: v.promisedAt ? sql`(${v.promisedAt}::timestamp AT TIME ZONE (SELECT timezone FROM platform.dealership WHERE id = ${staff.dealershipId}))` : null,
       }).returning(['id', 'ro_number']).executeTakeFirstOrThrow();
       await k.insertInto('service.ro_job').values({
@@ -383,7 +443,8 @@ export function registerServiceRoutes(app: FastifyInstance) {
     const parsed = RoUpdate.safeParse(req.body);
     if (!parsed.success) return badInput(reply, parsed.error);
     const v = parsed.data;
-    return inDealership(req, async (db, staff) => {
+    let gone: string[] = [];
+    const out = await inDealership(req, async (db, staff) => {
       requireRole(staff, WRITERS);
       const k = kysely(db);
       const ro = await lockRo(k, req.params.id);
@@ -401,6 +462,8 @@ export function registerServiceRoutes(app: FastifyInstance) {
       v.jobs.forEach((j, i) => j.parts.forEach((p, n) => {
         if (p.partId && !catalog.has(p.partId)) throw new HttpError(400, 'invalid_input', [{ path: `jobs.${i}.parts.${n}.partNumber`, message: 'not in the parts catalog' }]);
       }));
+      const claimJobs = v.jobs.some((j) => j.payType === 'service_contract');
+      if (claimJobs && !v.claim) throw new HttpError(400, 'invalid_input', [{ path: 'claim.contractNumber', message: 'the service contract that pays for it' }]);
       const techIds = new Set((await technicians(k)).map((t) => t.id));
       v.jobs.forEach((j, i) => {
         if (j.technicianId && !techIds.has(j.technicianId)) throw new HttpError(400, 'invalid_input', [{ path: `jobs.${i}.technicianId`, message: 'not a technician here' }]);
@@ -408,10 +471,25 @@ export function registerServiceRoutes(app: FastifyInstance) {
       // jobs keep their ids (nothing else points at them yet), and are written fresh with their parts
       const mine = new Set((await k.selectFrom('service.ro_job').select('id').where('repair_order_id', '=', ro.id).execute()).map((j) => j.id));
       await k.deleteFrom('service.ro_job').where('repair_order_id', '=', ro.id).execute();
+      // the claim: one per RO, kept while the RO has a service contract on it
+      const oldClaim = await k.selectFrom('service.service_contract_claim').select('id').where('repair_order_id', '=', ro.id).executeTakeFirst();
+      let claimId: string | null = null;
+      if (v.claim && !internal) {
+        const c = v.claim;
+        const provider = (await vendorFor(k, c.providerId, c.providerName, 'insurance', 'claim.providerName'))!;
+        const row = { provider_vendor_id: provider.id, contract_number: c.contractNumber, authorization_number: c.authorizationNumber || null,
+          authorized_amount: c.authorizedAmount, deductible: c.deductible };
+        claimId = oldClaim
+          ? (await k.updateTable('service.service_contract_claim').set(row).where('id', '=', oldClaim.id).returning('id').executeTakeFirstOrThrow()).id
+          : (await k.insertInto('service.service_contract_claim').values({ ...row, dealership_id: staff.dealershipId, repair_order_id: ro.id }).returning('id').executeTakeFirstOrThrow()).id;
+      } else if (oldClaim) {
+        await k.deleteFrom('service.service_contract_claim').where('id', '=', oldClaim.id).execute();
+      }
       for (const [i, j] of v.jobs.entries()) {
         const job = await k.insertInto('service.ro_job').values({
           ...(j.id && mine.has(j.id) ? { id: j.id } : {}),
           repair_order_id: ro.id, line_code: String.fromCharCode(65 + i), pay_type: j.payType, status: j.status,
+          service_contract_claim_id: j.payType === 'service_contract' ? claimId : null,
           complaint: j.complaint, cause: j.cause || null, correction: j.correction || null,
           declined_reason: j.status === 'declined' ? j.declinedReason || null : null,
           sold_hours: j.hours, labor_rate: j.rate, labor_sale: lineLabor(j),
@@ -423,12 +501,22 @@ export function registerServiceRoutes(app: FastifyInstance) {
             warranty_months: p.partId ? catalog.get(p.partId)?.warranty_months ?? null : null,
           }))).execute();
         }
+        for (const [n, x] of j.sublets.entries()) {
+          const shop = (await vendorFor(k, x.vendorId, x.vendorName, 'mechanic', `jobs.${i}.sublets.${n}.vendorName`))!;
+          await k.insertInto('service.sublet_line').values({
+            ro_job_id: job.id, vendor_id: shop.id, description: x.description, vendor_invoice_no: x.invoiceNo || null, cost: x.cost, price: x.price,
+          }).execute();
+        }
         if (j.technicianId) {
           await k.insertInto('service.technician').values({ user_id: j.technicianId, dealership_id: staff.dealershipId, pay_plan: 'flat_rate' })
             .onConflict((oc) => oc.column('user_id').doNothing()).execute();
           await k.insertInto('service.ro_job_technician').values({ ro_job_id: job.id, technician_id: j.technicianId, flagged_hours: j.hours }).execute();
         }
       }
+      const kept = (await k.selectFrom('service.ro_job').select('id').where('repair_order_id', '=', ro.id).execute()).map((j) => j.id);
+      gone = (await k.deleteFrom('service.ro_job_photo').where('repair_order_id', '=', ro.id)
+        .where('ro_job_id', 'not in', kept.length ? kept : ['00000000-0000-0000-0000-000000000000']).returning('id').execute())
+        .flatMap((p) => photoKeys(staff.dealershipId, ro.id, p.id));
       await k.deleteFrom('service.ro_fee').where('repair_order_id', '=', ro.id).execute();
       if (v.fees.length && !internal) {
         await k.insertInto('service.ro_fee').values(v.fees.map((f) => ({
@@ -440,6 +528,85 @@ export function registerServiceRoutes(app: FastifyInstance) {
         promised_at: v.promisedAt ? sql`(${v.promisedAt}::timestamp AT TIME ZONE (SELECT timezone FROM platform.dealership WHERE id = ${staff.dealershipId}))` : null,
       }).where('id', '=', ro.id).execute();
       return loadRo(k, ro.id, staff);
+    });
+    // photos of removed jobs: the files go once the rows are gone for good
+    if (gone.length) await files.remove(gone).catch((err) => req.log.warn({ err }, 'job photo files left behind'));
+    return out;
+  });
+
+  // Photos of what was found (cause) and what was done (correction): one per request, like vehicle photos
+  app.post<{ Params: { id: string; jobId: string; kind: string } }>('/api/service/ros/:id/jobs/:jobId/photos/:kind', async (req) => {
+    notFound(req.params.id);
+    notFound(req.params.jobId);
+    const kind = req.params.kind as (typeof PHOTO_KINDS)[number];
+    if (!PHOTO_KINDS.includes(kind)) throw new HttpError(404, 'not_found');
+    await requireSession(req); // before spending CPU on the image
+    if (!req.isMultipart()) throw new HttpError(400, 'no_file');
+    const file = await req.file();
+    if (!file) throw new HttpError(400, 'no_file');
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) throw new HttpError(415, 'not_an_image');
+    let input: Buffer;
+    try {
+      input = await file.toBuffer();
+    } catch (err) {
+      if ((err as { code?: string }).code === 'FST_REQ_FILE_TOO_LARGE') throw new HttpError(413, 'file_too_large');
+      throw err;
+    }
+    const photo = await toWebp(input);
+    return inDealership(req, async (db, staff) => {
+      requireRole(staff, VIEWERS);
+      const k = kysely(db);
+      const ro = await lockRo(k, req.params.id);
+      if (!EDITABLE.includes(ro.status)) throw new HttpError(409, 'ro_locked');
+      const job = await k.selectFrom('service.ro_job').select('id').where('id', '=', req.params.jobId).where('repair_order_id', '=', ro.id).executeTakeFirst();
+      if (!job) throw new HttpError(404, 'not_found');
+      const { n } = await k.selectFrom('service.ro_job_photo').select((s) => s.fn.countAll<string>().as('n'))
+        .where('ro_job_id', '=', job.id).where('kind', '=', kind).executeTakeFirstOrThrow();
+      if (Number(n) >= MAX_JOB_PHOTOS) throw new HttpError(409, 'too_many_photos');
+      const { id } = await k.insertInto('service.ro_job_photo').values({
+        repair_order_id: ro.id, ro_job_id: job.id, kind, width: photo.width, height: photo.height,
+        bytes: photo.large.length + photo.thumb.length, uploaded_by: staff.appUserId,
+      }).returning('id').executeTakeFirstOrThrow();
+      const [large, thumb] = photoKeys(staff.dealershipId, ro.id, id);
+      try {
+        await files.put(large!, photo.large);
+        await files.put(thumb!, photo.thumb);
+      } catch (err) {
+        await files.remove(photoKeys(staff.dealershipId, ro.id, id));
+        throw err;
+      }
+      return loadRo(k, ro.id, staff);
+    });
+  });
+
+  app.post<{ Params: { id: string; photoId: string } }>('/api/service/ros/:id/photos/:photoId/delete', async (req) => {
+    notFound(req.params.id);
+    notFound(req.params.photoId);
+    return inDealership(req, async (db, staff) => {
+      requireRole(staff, VIEWERS);
+      const k = kysely(db);
+      const ro = await lockRo(k, req.params.id);
+      if (!EDITABLE.includes(ro.status)) throw new HttpError(409, 'ro_locked');
+      const res = await k.deleteFrom('service.ro_job_photo').where('id', '=', req.params.photoId).where('repair_order_id', '=', ro.id).executeTakeFirst();
+      if (!res.numDeletedRows) throw new HttpError(404, 'not_found');
+      // shortcut: removed before COMMIT; if the commit then fails the row stays with no image (shows broken), rare enough
+      await files.remove(photoKeys(staff.dealershipId, ro.id, req.params.photoId));
+      return loadRo(k, ro.id, staff);
+    });
+  });
+
+  // the image itself, for <img src>; the rooftop comes in ?dealership= (tenant.ts)
+  app.get<{ Params: { photoId: string; size: string } }>('/api/service/photos/:photoId/:size', (req, reply) => {
+    notFound(req.params.photoId);
+    const size = PHOTO_SIZES.indexOf(req.params.size as (typeof PHOTO_SIZES)[number]);
+    if (size < 0) throw new HttpError(404, 'not_found');
+    return inDealership(req, async (db, staff) => {
+      requireRole(staff, VIEWERS);
+      const p = await kysely(db).selectFrom('service.ro_job_photo').select(['id', 'repair_order_id']).where('id', '=', req.params.photoId).executeTakeFirst();
+      if (!p) throw new HttpError(404, 'not_found');
+      const data = await files.get(photoKeys(staff.dealershipId, p.repair_order_id, p.id)[size]!);
+      if (!data) throw new HttpError(404, 'not_found');
+      return reply.type('image/webp').header('cache-control', 'private, max-age=31536000, immutable').send(data);
     });
   });
 
@@ -531,12 +698,20 @@ export function registerServiceRoutes(app: FastifyInstance) {
       const k = kysely(db);
       const ro = await lockRo(k, req.params.id);
       if (ro.status !== 'completed') throw new HttpError(409, 'wrong_status');
-      if (ro.ro_type !== 'internal' && money((await loadRo(k, ro.id, staff)).totals.total).gt(money(ro.authorized_amount ?? '0'))) throw new HttpError(409, 'over_approved');
+      const before = await loadRo(k, ro.id, staff);
+      if (ro.ro_type !== 'internal' && money(before.totals.total).gt(money(ro.authorized_amount ?? '0'))) throw new HttpError(409, 'over_approved');
+      if (before.claim?.authorizedAmount && money(before.totals.claimNet).gt(money(before.claim.authorizedAmount))) throw new HttpError(409, 'over_claim_authorized');
       // shelf parts come off the shelf at their average cost (the RO's own part costs become that average)
       const fromStock = toCents(await takeFromStock(k, staff, ro.id));
       const cur = await loadRo(k, ro.id, staff);
       const t = cur.totals;
       const date = await today(k, staff.dealershipId);
+      // what each outside shop billed us for sublet work, by shop
+      const owed = new Map<string, string>();
+      for (const j of cur.jobs.filter((j) => j.status === 'completed')) {
+        for (const x of j.sublets) owed.set(x.vendorNumber, toCents(money(owed.get(x.vendorNumber) ?? '0').plus(money(x.cost))));
+      }
+      const payable = [...owed].map(([vendor, cost]) => ({ code: 'VENDOR_PAYABLE', control: vendor, credit: cost }));
       if (ro.ro_type === 'internal') {
         const unit = await k.selectFrom('sales.inventory_unit').select(['id', 'stock_number']).where('id', '=', ro.inventory_unit_id!).executeTakeFirstOrThrow();
         if (money(t.shopTotal).gt(0)) {
@@ -548,12 +723,13 @@ export function registerServiceRoutes(app: FastifyInstance) {
             description: `In-house recon RO #${ro.ro_number}, stock #${unit.stock_number}`,
             lines: [{ code: 'VEHICLE_INVENTORY', control: unit.stock_number, debit: t.shopTotal },
               { code: 'PARTS_INVENTORY', control: null, credit: fromStock },
-              { code: 'RECON_IN_HOUSE_CLEARING', control: unit.stock_number, credit: toCents(money(t.shopTotal).minus(money(fromStock))) }],
+              { code: 'RECON_IN_HOUSE_CLEARING', control: unit.stock_number, credit: toCents(money(t.shopTotal).minus(money(t.shopSublet)).minus(money(fromStock))) },
+              ...payable],
           });
         }
         await k.updateTable('service.repair_order').set({
           status: 'closed', invoiced_at: sql`now()`, closed_at: sql`now()`, labor_total: t.shopLabor, parts_total: t.shopParts,
-          sublet_total: '0', fees_total: '0', tax_total: '0', grand_total: t.shopTotal,
+          sublet_total: t.shopSublet, fees_total: '0', tax_total: '0', grand_total: t.shopTotal,
         }).where('id', '=', ro.id).execute();
         await outbox(k, staff.dealershipId, 'inventory.unit_updated', 'inventory_unit', unit.id, { reconAdded: t.shopTotal });
       } else {
@@ -561,9 +737,19 @@ export function registerServiceRoutes(app: FastifyInstance) {
         await post(k, {
           dealershipId: staff.dealershipId, journal: 'SERVICE', date, sourceType: 'repair_order', sourceId: ro.id, description: `Repair invoice RO #${ro.ro_number}`,
           lines: [{ code: 'CUSTOMER_CHARGE_RECV', control: customer_number, debit: t.total },
+            { code: 'SERVICE_CONTRACT_RECV', control: cur.claim?.providerNumber ?? null, debit: t.claimNet },
             { code: 'SERVICE_LABOR_SALES', control: null, credit: t.labor }, { code: 'SERVICE_PARTS_SALES', control: null, credit: t.parts },
+            { code: 'SUBLET_SALES', control: null, credit: toCents(money(t.sublet).plus(money(t.claimSublet))) },
+            { code: 'SERVICE_CONTRACT_LABOR', control: null, credit: t.claimLabor }, { code: 'SERVICE_CONTRACT_PARTS', control: null, credit: t.claimParts },
             { code: 'SHOP_FEE_INCOME', control: null, credit: t.fees }, { code: 'SALES_TAX_PAYABLE', control: null, credit: t.tax }],
         });
+        await post(k, {
+          dealershipId: staff.dealershipId, journal: 'SERVICE', date, sourceType: 'repair_order', sourceId: ro.id, description: `Sublet, RO #${ro.ro_number}`,
+          lines: [...[...owed].map(([vendor, cost]) => ({ code: 'SUBLET_COST', control: vendor, debit: cost })), ...payable],
+        });
+        if (cur.claim) {
+          await k.updateTable('service.service_contract_claim').set({ status: 'submitted', submitted_at: date }).where('id', '=', cur.claim.id).execute();
+        }
         await post(k, {
           dealershipId: staff.dealershipId, journal: 'SERVICE', date, sourceType: 'repair_order', sourceId: ro.id, description: `Shelf parts used, RO #${ro.ro_number}`,
           lines: [{ code: 'SERVICE_PARTS_COST', control: null, debit: fromStock }, { code: 'PARTS_INVENTORY', control: null, credit: fromStock }],
@@ -571,7 +757,7 @@ export function registerServiceRoutes(app: FastifyInstance) {
         const free = !money(t.total).gt(0);
         await k.updateTable('service.repair_order').set({
           status: free ? 'closed' : 'invoiced', invoiced_at: sql`now()`, closed_at: free ? sql`now()` : null,
-          labor_total: t.labor, parts_total: t.parts, sublet_total: '0', fees_total: t.fees, tax_total: t.tax, grand_total: t.total,
+          labor_total: t.labor, parts_total: t.parts, sublet_total: t.sublet, fees_total: t.fees, tax_total: t.tax, grand_total: t.total,
         }).where('id', '=', ro.id).execute();
       }
       await outbox(k, staff.dealershipId, 'service.ro_invoiced', 'repair_order', ro.id, { roNumber: ro.ro_number, total: ro.ro_type === 'internal' ? t.shopTotal : t.total });
@@ -597,6 +783,7 @@ export function registerServiceRoutes(app: FastifyInstance) {
         repair_order_id: ro.id, method: v.method, amount: v.amount, processor_ref: v.reference || null, received_by: staff.appUserId,
       }).returning('id').executeTakeFirstOrThrow();
       const { customer_number } = await k.selectFrom('master.customer').select('customer_number').where('id', '=', ro.customer_id!).executeTakeFirstOrThrow();
+      // shortcut: outside financing is booked as cash like a card swipe; add a receivable per finance company if dealers wait long to be funded
       await post(k, {
         dealershipId: staff.dealershipId, journal: 'CASH', date: await today(k, staff.dealershipId), sourceType: 'ro_payment', sourceId: pay.id,
         description: `Payment on RO #${ro.ro_number}`,
@@ -606,6 +793,41 @@ export function registerServiceRoutes(app: FastifyInstance) {
         await k.updateTable('service.repair_order').set({ status: 'closed', closed_at: sql`now()` }).where('id', '=', ro.id).execute();
       }
       await outbox(k, staff.dealershipId, 'service.ro_payment_received', 'repair_order', ro.id, { paymentId: pay.id, amount: v.amount });
+      return loadRo(k, ro.id, staff);
+    });
+  });
+
+  // The contract company paid the claim: in full, or less (a short-pay; the rest is written off). One payment per claim.
+  app.post<{ Params: { id: string } }>('/api/service/ros/:id/claim-payment', async (req, reply) => {
+    notFound(req.params.id);
+    const parsed = z.object({
+      amount: price, method: z.enum(['check', 'ach', 'credit_card']), reference: text(50).default(''), note: text(200).default(''),
+    }).safeParse(req.body);
+    if (!parsed.success) return badInput(reply, parsed.error);
+    const v = parsed.data;
+    return inDealership(req, async (db, staff) => {
+      requireRole(staff, WRITERS);
+      const k = kysely(db);
+      const ro = await lockRo(k, req.params.id);
+      const cur = await loadRo(k, ro.id, staff);
+      const claim = cur.claim;
+      if (!claim || claim.status !== 'submitted') throw new HttpError(409, 'wrong_status');
+      const owed = money(cur.totals.claimNet);
+      if (money(v.amount).gt(owed)) throw new HttpError(400, 'invalid_input', [{ path: 'amount', message: `more than the ${usd(cur.totals.claimNet)} claimed` }]);
+      const short = toCents(owed.minus(money(v.amount)));
+      if (money(short).gt(0) && !v.note) throw new HttpError(400, 'invalid_input', [{ path: 'note', message: 'why they paid less' }]);
+      const date = await today(k, staff.dealershipId);
+      const ctl = claim.providerNumber;
+      await post(k, {
+        dealershipId: staff.dealershipId, journal: 'CASH', date, sourceType: 'service_contract_claim', sourceId: claim.id,
+        description: `Claim paid, contract ${claim.contractNumber}, RO #${ro.ro_number}${v.reference ? `, ref ${v.reference}` : ''}`,
+        lines: [{ code: 'CASH', control: ctl, debit: v.amount }, { code: 'SERVICE_CONTRACT_SHORTPAY', control: ctl, debit: short },
+          { code: 'SERVICE_CONTRACT_RECV', control: ctl, credit: cur.totals.claimNet }],
+      });
+      await k.updateTable('service.service_contract_claim').set({
+        status: money(short).gt(0) ? 'short_paid' : 'paid', paid_amount: v.amount, paid_at: date, denial_reason: v.note || null,
+      }).where('id', '=', claim.id).execute();
+      await outbox(k, staff.dealershipId, 'service.claim_paid', 'repair_order', ro.id, { claimId: claim.id, amount: v.amount, shortPaid: short, method: v.method });
       return loadRo(k, ro.id, staff);
     });
   });
@@ -632,16 +854,36 @@ export function registerServiceRoutes(app: FastifyInstance) {
       const invoice = ['invoiced', 'closed'].includes(r.ro.status) && r.ro.roType === 'customer';
       const pdf = await Pdf.create(`${invoice ? 'Invoice' : 'Repair order'} ${r.ro.roNumber}`);
       letterhead(pdf, dealer, await embedLogo(pdf, logo));
-      roPdf(pdf, r, invoice, dealer.timezone);
+      // job photos: stored as WebP, which PDFs can't hold, so each goes in as a small JPEG
+      const images = new Map<string, PDFImage>();
+      for (const id of r.jobs.filter((j) => j.status !== 'declined').flatMap((j) => [...j.photos.cause!, ...j.photos.correction!])) {
+        const webp = await files.get(photoKeys(staff.dealershipId, r.ro.id, id)[0]!);
+        if (!webp) continue; // file gone: leave it out rather than fail the whole PDF
+        images.set(id, await pdf.doc.embedJpg(await sharp(webp).resize({ width: 640, height: 640, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 75 }).toBuffer()));
+      }
+      roPdf(pdf, r, invoice, dealer.timezone, images);
       return sendPdf(reply, Buffer.from(await pdf.save()), `${r.ro.roNumber}.pdf`);
     });
   });
 }
 
-const PAY_LABELS: Record<string, string> = { customer: 'Customer pay', internal: 'Internal', goodwill: 'Goodwill, no charge', dealer_warranty: 'Our warranty, no charge' };
+const PAY_LABELS: Record<string, string> = { customer: 'Customer pay', internal: 'Internal', goodwill: 'Goodwill, no charge', dealer_warranty: 'Our warranty, no charge',
+  service_contract: 'Service contract' };
 const when = (d: Date | null, timeZone: string) => (d ? new Intl.DateTimeFormat('en-US', { timeZone, month: '2-digit', day: '2-digit', year: 'numeric' }).format(d) : null);
 
-function roPdf(pdf: Pdf, r: LoadedRo, invoice: boolean, timeZone: string) {
+/** a row of up to 5 photos under a label */
+function photoRow(pdf: Pdf, label: string, ids: string[], images: Map<string, PDFImage>) {
+  const imgs = ids.map((id) => images.get(id)).filter((i) => !!i);
+  if (!imgs.length) return;
+  const gap = 6, w = (pdf.width - 4 * gap) / 5, h = w * 0.75;
+  pdf.ensure(h + 16);
+  pdf.text(label, { size: 8 });
+  pdf.gap(2);
+  imgs.forEach((img, i) => pdf.image(img, pdf.left + i * (w + gap), w, h));
+  pdf.gap(h + 6);
+}
+
+function roPdf(pdf: Pdf, r: LoadedRo, invoice: boolean, timeZone: string, images: Map<string, PDFImage>) {
   const internal = r.ro.roType === 'internal';
   title(pdf, invoice ? 'REPAIR INVOICE' : internal ? 'INTERNAL REPAIR ORDER' : 'REPAIR ESTIMATE');
   const v = r.vehicle;
@@ -658,12 +900,15 @@ function roPdf(pdf: Pdf, r: LoadedRo, invoice: boolean, timeZone: string) {
     pdf.heading(`${j.lineCode}. ${j.complaint}${j.status === 'recommended' ? ' (recommended)' : ''}`, 10);
     pdf.fields([['Cause', j.cause], ['Correction', j.correction], ['Pay type', j.payType === 'customer' ? null : PAY_LABELS[j.payType]],
       ['Technician', j.technician]], 1, 9);
-    const charge = j.payType === 'customer' || internal;
+    photoRow(pdf, 'Cause photos (what was found)', j.photos.cause!, images);
+    photoRow(pdf, 'Correction photos (what was done)', j.photos.correction!, images);
+    const charge = j.payType === 'customer' || j.payType === 'service_contract' || internal;
     const rows = [
       ...(money(j.hours).gt(0) ? [['Labor', j.hours + ' h', charge ? usd(j.rate) : '', charge ? usd(lineLabor(j)) : 'no charge']] : []),
       ...j.parts.map((p) => [[p.partNumber, p.description, p.warrantyMonths ? `(${p.warrantyMonths} mo warranty)` : '', internal || p.taxable ? '' : '(no tax)']
         .filter(Boolean).join(' '), money(p.quantity).toString(),
         charge ? usd(internal ? p.unitCost : p.unitPrice) : '', charge ? usd(internal ? toCents(money(p.quantity).times(money(p.unitCost))) : linePrice(p)) : 'no charge']),
+      ...j.sublets.map((x) => [`Sublet: ${x.description} (${x.vendorName})`, '', '', charge ? usd(internal ? x.cost : x.price) : 'no charge']),
     ];
     if (rows.length) {
       pdf.table([{ label: 'Item', width: 6 }, { label: 'Qty / hours', width: 1.5, align: 'right' }, { label: 'Price', width: 1.5, align: 'right' },
@@ -682,14 +927,20 @@ function roPdf(pdf: Pdf, r: LoadedRo, invoice: boolean, timeZone: string) {
   if (internal) {
     pdf.amount('Labor (internal rate)', usd(t.shopLabor));
     pdf.amount('Parts (cost)', usd(t.shopParts));
+    if (money(t.shopSublet).gt(0)) pdf.amount('Sublet (cost)', usd(t.shopSublet));
     pdf.amount('Added to the car\'s cost', usd(t.shopTotal), { bold: true, line: true });
     return;
   }
   pdf.amount('Labor', usd(t.labor));
   pdf.amount('Parts', usd(t.parts));
+  if (money(t.sublet).gt(0)) pdf.amount('Sublet', usd(t.sublet));
   for (const f of r.fees) pdf.amount(f.description, usd(f.amount));
   pdf.amount(`Sales tax (${money(r.ro.taxRate).toString()} % on parts${r.fees.some((f) => f.taxable) ? ' and taxable fees' : ''})`, usd(t.tax));
+  if (r.claim && money(t.claimTotal).gt(0)) {
+    pdf.amount(`Service contract deductible (${r.claim.providerName}, contract ${r.claim.contractNumber})`, usd(t.deductible));
+  }
   pdf.amount(invoice ? 'Total' : 'Estimate total', usd(t.total), { bold: true, line: true });
+  if (r.claim && money(t.claimNet).gt(0)) pdf.amount(`Billed to ${r.claim.providerName} (not owed by you)`, usd(t.claimNet));
   if (invoice) {
     pdf.amount('Paid', usd(r.paid));
     pdf.amount('Balance due', usd(r.balance), { bold: true });

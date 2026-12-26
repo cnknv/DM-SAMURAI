@@ -32,6 +32,8 @@ import download from 'bootstrap-icons/icons/download.svg?raw';
 import facebook from 'bootstrap-icons/icons/facebook.svg?raw';
 import service from 'bootstrap-icons/icons/wrench-adjustable.svg?raw';
 import parts from 'bootstrap-icons/icons/box-seam.svg?raw';
+import suppliers from 'bootstrap-icons/icons/truck.svg?raw';
+import appointments from 'bootstrap-icons/icons/calendar-event.svg?raw';
 
 export const ICONS = {
   home: home,
@@ -65,5 +67,7 @@ export const ICONS = {
   facebook: facebook,
   service: service,
   parts: parts,
+  suppliers: suppliers,
+  appointments: appointments,
 } as const;
 export type IconName = keyof typeof ICONS;

@@ -492,6 +492,7 @@ export interface MasterCustomerContactPoint {
 
 export interface MasterVCustomerList {
   appointment_at: Timestamp | null;
+  customer_kind: string | null;
   business_name: string | null;
   cars_bought: Int8 | null;
   city: string | null;
@@ -551,6 +552,7 @@ export interface MasterVendor {
   id: Generated<string>;
   is_1099: Generated<boolean>;
   name: string;
+  notes: string | null;
   organization_id: string;
   payment_terms: string | null;
   phone: string | null;
@@ -692,6 +694,7 @@ export interface PlatformDealership {
   legal_name: string | null;
   logo_updated_at: Timestamp | null;
   name: string;
+  online_booking: Generated<boolean>;
   organization_id: string;
   phone: string | null;
   postal_code: string | null;
@@ -1523,6 +1526,18 @@ export interface ServiceRoJob {
   status: Generated<string>;
 }
 
+export interface ServiceRoJobPhoto {
+  bytes: number;
+  created_at: Generated<Timestamp>;
+  height: number;
+  id: Generated<string>;
+  kind: string;
+  repair_order_id: string;
+  ro_job_id: string;
+  uploaded_by: string | null;
+  width: number;
+}
+
 export interface ServiceRoJobTechnician {
   clock_in_at: Timestamp | null;
   clock_out_at: Timestamp | null;
@@ -1555,8 +1570,11 @@ export interface ServiceServiceAppointment {
   scheduled_at: Timestamp;
   source: string | null;
   status: Generated<string>;
+  technician_id: string | null;
   transport: string | null;
-  vehicle_id: string;
+  updated_at: Generated<Timestamp>;
+  vehicle_description: string | null;
+  vehicle_id: string | null;
 }
 
 export interface ServiceServiceContractClaim {
@@ -1594,6 +1612,13 @@ export interface ServiceServiceReminder {
   vehicle_id: string;
 }
 
+export interface ServiceShopHours {
+  closes: string;
+  dealership_id: string;
+  opens: string;
+  weekday: number;
+}
+
 export interface ServiceSubletLine {
   cost: Numeric;
   description: string;
@@ -1612,6 +1637,14 @@ export interface ServiceTechnician {
   pay_rate: Numeric | null;
   skill_level: string | null;
   user_id: string;
+}
+
+export interface ServiceTechnicianHours {
+  dealership_id: string;
+  ends: string;
+  starts: string;
+  technician_id: string;
+  weekday: number;
 }
 
 export interface ServiceVDeclinedWork {
@@ -1767,13 +1800,16 @@ export interface DB {
   "service.repair_order": ServiceRepairOrder;
   "service.ro_fee": ServiceRoFee;
   "service.ro_job": ServiceRoJob;
+  "service.ro_job_photo": ServiceRoJobPhoto;
   "service.ro_job_technician": ServiceRoJobTechnician;
   "service.ro_payment": ServiceRoPayment;
   "service.service_appointment": ServiceServiceAppointment;
   "service.service_contract_claim": ServiceServiceContractClaim;
   "service.service_reminder": ServiceServiceReminder;
+  "service.shop_hours": ServiceShopHours;
   "service.sublet_line": ServiceSubletLine;
   "service.technician": ServiceTechnician;
+  "service.technician_hours": ServiceTechnicianHours;
   "service.v_declined_work": ServiceVDeclinedWork;
   "service.v_open_ros": ServiceVOpenRos;
   "service.v_tech_productivity": ServiceVTechProductivity;

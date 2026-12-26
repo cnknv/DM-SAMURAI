@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- Rooftop (owners and dealer admins): the selected rooftop's details, and the doc fee and tax rate new deals start with. -->
+<!-- Rooftop (owners and dealer admins): the selected rooftop's details, the doc fee and tax rate new deals start with,
+     and the service hours appointments are booked in. -->
 <script setup lang="ts">
 import { formatPhone } from '@dmsamurai/shared/phone';
 import { US_STATES, US_TIME_ZONES } from '@dmsamurai/shared/us';
@@ -15,6 +16,7 @@ import DsMoney from '../../components/ds/DsMoney.vue';
 import DsSelect from '../../components/ds/DsSelect.vue';
 import AppShell from '../../layouts/AppShell.vue';
 import { dealershipId, loadMe } from '../../session';
+import ServiceHoursCard from './ServiceHoursCard.vue';
 
 interface Rooftop {
   name: string; legal_name: string | null; address_line1: string | null; address_line2: string | null; city: string | null;
@@ -141,5 +143,7 @@ async function save() {
       <DsAlert v-if="saved" theme="success">Saved.</DsAlert>
       <div><DsButton type="submit" :loading="busy" :disabled="!dirty">Save</DsButton></div>
     </form>
+    <!-- its own save: the rooftop form above doesn't carry it -->
+    <div v-if="loaded && f.hasService" class="mt-6" style="max-width: 56rem"><ServiceHoursCard /></div>
   </AppShell>
 </template>

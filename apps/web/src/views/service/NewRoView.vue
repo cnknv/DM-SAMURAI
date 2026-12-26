@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- New repair order: a customer's car (pick or add the customer, then the car), or a lot car (internal recon). ?unit=… preselects a lot car. -->
+<!-- New repair order: a customer's car (pick or add the customer, then the car), or a lot car (internal recon). ?unit=… preselects a lot car;
+     ?appointment=… fills in the appointment's customer, car and concern, and marks the appointment done when the RO opens. -->
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -16,6 +17,7 @@ import { dealershipId, sellsCars } from '../../session';
 import CustomerFields from '../customers/CustomerFields.vue';
 import { customerBody, customerErrors, emptyCustomer, showPhone, type CustomerListRow } from '../customers/customer';
 import { vehicleName, type InventoryRow } from '../inventory/inventory';
+import type { Appointment } from './appointments';
 
 const route = useRoute();
 const router = useRouter();
@@ -56,8 +58,18 @@ watch(customer, async (c) => {
   vehicleId.value = '';
   if (!c) return;
   cars.value = (await api<{ rows: typeof cars.value }>(`/api/service/vehicles?customerId=${c.id}`, { dealershipId: dealershipId.value })).rows;
-  vehicleId.value = cars.value[0]?.id ?? 'new';
+  vehicleId.value = (appt.value?.vehicle_id && cars.value.some((x) => x.id === appt.value!.vehicle_id) ? appt.value.vehicle_id : cars.value[0]?.id) ?? 'new';
 });
+
+// opened from an appointment
+const appt = ref<Appointment | null>(null);
+if (typeof route.query.appointment === 'string') {
+  api<Appointment>(`/api/service/appointments/${route.query.appointment}`, { dealershipId: dealershipId.value }).then((a) => {
+    appt.value = a;
+    f.concern = a.concern ?? '';
+    customer.value = { id: a.customer_id, display_name: a.customer_name, phone: a.phone, email: a.email } as CustomerListRow;
+  }).catch(() => (error.value = "Couldn't load the appointment."));
+}
 const carOptions = computed(() => ({ ...Object.fromEntries(cars.value.map((c) => [c.id, `${c.name} · ${c.vin.slice(-8)}`])), new: 'Another car (enter its VIN)' }));
 const needsCar = computed(() => addNew.value || vehicleId.value === 'new' || !vehicleId.value);
 watch(() => car.vin.trim().toUpperCase(), async (vin) => {
@@ -82,7 +94,7 @@ watch(roType, async (t) => {
   units.value = Object.fromEntries(res.rows.map((u) => [u.id, `#${u.stock_number} · ${vehicleName(u)}`]));
 }, { immediate: true });
 
-const MESSAGES: Record<string, string> = { unit_sold: 'That car is sold: write a customer repair order instead.', not_allowed: "Your role can't write repair orders." };
+const MESSAGES: Record<string, string> = { appointment_not_open: 'That appointment was already cancelled or turned into a repair order.', unit_sold: 'That car is sold: write a customer repair order instead.', not_allowed: "Your role can't write repair orders." };
 async function start() {
   errors.value = {};
   error.value = '';
@@ -93,7 +105,7 @@ async function start() {
   busy.value = true;
   try {
     const body = {
-      roType: roType.value, concern: f.concern, mileageIn: f.mileageIn ? Number(f.mileageIn) : null, promisedAt: f.promisedAt || null,
+      roType: roType.value, concern: f.concern, appointmentId: roType.value === 'customer' ? appt.value?.id ?? null : null, mileageIn: f.mileageIn ? Number(f.mileageIn) : null, promisedAt: f.promisedAt || null,
       ...(roType.value === 'internal' ? { inventoryUnitId: unitId.value || null } : {
         ...(addNew.value ? { newCustomer: customerBody(newCustomer.value) } : { customerId: customer.value!.id }),
         ...(needsCar.value ? { vehicle: { vin: car.vin, modelYear: Number(car.modelYear), make: car.make, model: car.model } } : { vehicleId: vehicleId.value }),
@@ -150,6 +162,7 @@ async function start() {
             <div v-if="customer && !addNew" style="max-width: 28rem">
               <DsSelect v-model="vehicleId" label="Car" :options="carOptions" :error="errors.vehicleId" />
             </div>
+            <p v-if="appt && !appt.vehicle_id && appt.vehicle_description" class="small mb-0">From the appointment: <strong>{{ appt.vehicle_description }}</strong>. Add its VIN.</p>
             <div v-if="(customer || addNew) && needsCar" class="row g-3">
               <div class="col-12 lg:col-5"><DsInput v-model="car.vin" label="VIN" :maxlength="17" :error="errors['vehicle.vin']" :hint="vinNote || undefined" required /></div>
               <div class="col-12 lg:col-2"><DsInput v-model="car.modelYear" label="Year" inputmode="numeric" :maxlength="4" :error="errors['vehicle.modelYear']" required /></div>

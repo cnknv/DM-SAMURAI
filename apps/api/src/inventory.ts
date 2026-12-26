@@ -244,7 +244,7 @@ export function registerInventoryRoutes(app: FastifyInstance) {
         .innerJoin('sales.inventory_unit as iu', 'iu.id', 'l.id')
         .innerJoin('master.vehicle as v', 'v.id', 'iu.vehicle_id')
         .selectAll('l')
-        .select(['iu.keys_count', 'iu.pack', 'iu.base_cost', 'iu.dealer_warranty_terms', 'iu.listed_online_at',
+        .select(['iu.vehicle_id', 'iu.keys_count', 'iu.pack', 'iu.base_cost', 'iu.dealer_warranty_terms', 'iu.listed_online_at',
           'iu.floorplan_amount', 'iu.floorplan_start_date', 'iu.floorplan_curtailment_due',
           'v.body_style', 'v.interior_color', 'v.engine', 'v.transmission', 'v.drivetrain', 'v.fuel_type'])
         .where('l.id', '=', req.params.id).executeTakeFirst();
