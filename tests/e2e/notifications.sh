@@ -208,6 +208,23 @@ check "lead page shows its visit messages" "$(grep -o '"notify":{"messages":\[.*
 get /api/customers/$V/messages; check "visit messages on their own (for re-checking)" "$(grep -o '"purpose":"' <<<"$R" | wc -l | tr -d ' ')" "7"
 wait_sent
 check "visit emails arrived" "$(sink_mail | grep -c 'Subject: Your visit to ZZ Notify Motors') $(sink_mail | grep -c 'Subject: Reminder: your visit to ZZ Notify Motors')" "2 2"
+# the customer's link in those emails: see, move or cancel the visit (no sign-in)
+pub() { if [ $# -gt 1 ]; then c -X POST -H "$J" -d "$2" "$B$1"; else c "$B$1"; fi; }
+VT=$(sink_mail | grep -o '/visit/[0-9a-f-]*\.[A-Za-z0-9_-]*' | head -1 | cut -d/ -f3)
+check "visit emails carry the change link" "${VT%%.*}" "$(q "SELECT id FROM sales.lead WHERE customer_id = '$V'")"
+pub /api/public/visits/$VT; check "the link opens the visit" "$(grep -o '"status":"appointment","canChange":true' <<<"$R")" '"status":"appointment","canChange":true'
+check "the link shows nothing about the person" "$(grep -c 'Visitor\|vi@e40\|5550172' <<<"$R")" "0"
+pub /api/public/visits/${VT%%.*}.AAAAAAAAAAAAAAAAAAAAAA; check "a forged visit link is 404" "$(code)" "[404]"
+pub /api/public/appointments/$VT; check "a visit link doesn't open a service appointment" "$(code)" "[404]"
+MON=$(q "SELECT (date_trunc('week', now() AT TIME ZONE timezone)::date + 7) FROM platform.dealership WHERE id = '$D'")
+pub "/api/public/visits/$VT/slots?date=$MON"; check "times: 9 to 5:30 without shop hours" "$(grep -o '"time":"[0-9:]*"' <<<"$R" | cut -d'"' -f4 | sed -n '1p;$p' | paste -sd, -) $(grep -o '"time"' <<<"$R" | wc -l | tr -d ' ')" "09:00,17:30 18"
+pub "/api/public/visits/$VT/slots?date=$(q "SELECT '$MON'::date - 1")"; check "closed Sunday" "$R" '{"slots":[]} [200]'
+pub /api/public/visits/$VT/reschedule "{\"startsAt\":\"${MON}T08:00\"}"; check "before opening refused" "$(code)" "[409]"
+pub /api/public/visits/$VT/reschedule "{\"startsAt\":\"${MON}T10:00\"}"; check "customer moves it" "$(grep -o '"startsAt":"[^"]*"' <<<"$R")" "\"startsAt\":\"${MON}T10:00\""
+check "moved by the customer: confirmed again" "$(vmsgs | tr ',' '\n' | grep -c appointment_confirmation)" "6"
+pub /api/public/visits/$VT/cancel '{}'; check "customer cancels: back to contacted" "$(grep -o '"startsAt":null,"status":"contacted","canChange":false' <<<"$R")" '"startsAt":null,"status":"contacted","canChange":false'
+pub /api/public/visits/$VT/cancel '{}'; check "can't cancel twice" "$(code)" "[409]"
+post "{\"status\":\"appointment\",\"appointmentAt\":\"$(at '3 hours')\"}" /api/customers/$V/lead
 q "UPDATE sales.lead SET appointment_at = now() - interval '1 hour' WHERE customer_id = '$V'" >/dev/null
 post '{"notice":"appointment_confirmation"}' /api/customers/$V/notify; check "visit passed: refused" "$(grep -o '"error":"[a-z_]*"' <<<"$R")" '"error":"visit_passed"'
 post "{\"status\":\"contacted\"}" /api/customers/$V/lead

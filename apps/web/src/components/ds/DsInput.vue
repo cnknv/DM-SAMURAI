@@ -5,7 +5,7 @@ import { useId } from 'vue';
 const model = defineModel<string>({ default: '' });
 defineProps<{
   label: string;
-  type?: 'text' | 'email' | 'password' | 'datetime-local';
+  type?: 'text' | 'email' | 'password' | 'datetime-local' | 'time';
   error?: string;
   hint?: string;
   autocomplete?: string;
@@ -15,13 +15,14 @@ defineProps<{
   readonly?: boolean;
   maxlength?: number;
   rows?: number; // a multi-line textarea when set
+  hideLabel?: boolean; // the label is for screen readers only (an input in a table row)
 }>();
 const id = useId();
 </script>
 
 <template>
   <div class="form-field">
-    <label :for="id" class="form-label">{{ label }}</label>
+    <label :for="id" class="form-label" :class="{ 'visually-hidden': hideLabel }">{{ label }}</label>
     <textarea
       v-if="rows"
       :id="id"

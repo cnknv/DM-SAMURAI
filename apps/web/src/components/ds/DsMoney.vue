@@ -5,7 +5,7 @@
 import { computed, useId } from 'vue';
 
 const model = defineModel<string>({ default: '' });
-const props = defineProps<{ label: string; error?: string; hint?: string; required?: boolean }>();
+const props = defineProps<{ label: string; error?: string; hint?: string; required?: boolean; hideLabel?: boolean }>();
 const id = useId();
 
 const clean = (v: string) => v.replace(/[$,\s]/g, '');
@@ -18,7 +18,7 @@ function tidy() {
 
 <template>
   <div class="form-field">
-    <label :for="id" class="form-label">{{ label }}</label>
+    <label :for="id" class="form-label" :class="{ 'visually-hidden': hideLabel }">{{ label }}</label>
     <input
       :id="id"
       v-model="model"

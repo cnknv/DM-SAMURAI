@@ -6,7 +6,7 @@ import { ApiError, type Issue } from '../../api';
 export interface CustomerListRow {
   id: string; customer_number: string; customer_type: string; display_name: string; phone: string | null; email: string | null;
   city: string | null; cars_bought: string; do_not_contact: boolean; created_at: string;
-  is_customer: boolean; lead_status: string | null; lead_source: string | null; appointment_at: string | null; interested_in: string | null; salesperson?: string | null;
+  is_customer: boolean; customer_kind: string | null; lead_status: string | null; lead_source: string | null; appointment_at: string | null; interested_in: string | null; salesperson?: string | null;
   [key: string]: unknown;
 }
 
@@ -18,6 +18,9 @@ export const LEAD_SOURCES: Record<string, string> = {
 export const LEAD_STATUS: Record<string, string> = {
   new: 'New', contacted: 'Contacted', appointment: 'Visit scheduled', shown: 'Visited', sold: 'Sold', lost: 'Lost',
 };
+
+// what a customer comes to us for (master.v_customer_list.customer_kind)
+export const CUSTOMER_KINDS: Record<string, string> = { sales: 'Sales', service: 'Service', both: 'Sales & service' };
 
 export const PHONE_TYPES = { mobile: 'Mobile', home: 'Home', work: 'Work' };
 export const LANGUAGES = { en: 'English', es: 'Spanish' };
@@ -43,7 +46,7 @@ export function customerBody(f: CustomerForm) {
 /** API field errors → { fieldName: message }, with "address.city" → "city", "newBuyer.lastName" → "lastName". */
 export function customerErrors(err: unknown): Record<string, string> {
   if (!(err instanceof ApiError) || err.code !== 'invalid_input') return {};
-  return Object.fromEntries(err.issues.map((i: Issue) => [i.path.replace(/^(newBuyer\.|customer\.)?(address\.)?/, ''), i.message]));
+  return Object.fromEntries(err.issues.map((i: Issue) => [i.path.replace(/^(newBuyer\.|newCustomer\.|customer\.)?(address\.)?/, ''), i.message]));
 }
 
 export const showPhone = (v: string | null) => (v ? formatPhone(v) : '');

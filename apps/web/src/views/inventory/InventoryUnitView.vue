@@ -15,14 +15,15 @@ import DsSelect from '../../components/ds/DsSelect.vue';
 import DsTable from '../../components/ds/DsTable.vue';
 import { formatDate, formatInt, formatMoment, formatMoney } from '../../format';
 import AppShell from '../../layouts/AppShell.vue';
-import { dealershipId, myRoles } from '../../session';
+import { dealershipId, hasService, myRoles } from '../../session';
 import InterestedLeads from './InterestedLeads.vue';
 import MarketplaceHelper from './MarketplaceHelper.vue';
 import VehiclePhotos from './VehiclePhotos.vue';
+import RepairsCard from '../service/RepairsCard.vue';
 import { BUYERS_GUIDE, COST_TYPES, FUEL_TYPES, SOURCE_LABELS, STATUS_LABELS, TITLE_BRANDS, toneBadge, vehicleName, type InventoryRow } from './inventory';
 
 interface Unit extends InventoryRow {
-  keys_count: number | null; pack?: string; base_cost?: string; dealer_warranty_terms: string | null;
+  vehicle_id: string; keys_count: number | null; pack?: string; base_cost?: string; dealer_warranty_terms: string | null;
   body_style: string | null; interior_color: string | null; drivetrain: string | null; engine: string | null; fuel_type: string | null; floorplan_amount?: string | null;
   floorplan_curtailment_due: string | null;
 }
@@ -83,6 +84,8 @@ const editable = computed(() => !!detail.value?.showCost && !!unit.value && unit
 
 // ---- delete: owners, managers, office; never a car that's been on a deal (the API checks the rest) ----
 const router = useRouter();
+const canRepair = computed(() => !!unit.value && hasService.value && !['sold', 'wholesaled'].includes(unit.value.status)
+  && myRoles.value.some((r) => ['owner', 'manager', 'admin', 'office', 'service_advisor'].includes(r)));
 const canDelete = computed(() => !!unit.value && !detail.value?.deal && myRoles.value.some((r) => ['owner', 'manager', 'office'].includes(r)));
 const del = reactive({ confirming: false, busy: false, error: '' });
 async function deleteCar() {
@@ -218,6 +221,7 @@ async function addCost() {
             <DsButton v-if="showSell" size="sm" icon="sell" :disabled="!!sellBlocked" @click="$router.push({ name: 'deal-add', query: { unit: unit.id } })">Sell this car</DsButton>
             <DsButton v-if="canPrintGuide" size="sm" variant="outline" icon="print" :href="guideUrl">Print Buyers Guide</DsButton>
             <MarketplaceHelper v-if="canPostListing" :unit-id="unit.id" />
+            <DsButton v-if="canRepair" size="sm" variant="outline" icon="service" @click="$router.push({ name: 'service-add', query: { unit: unit.id } })">Repair order</DsButton>
           </div>
           <div v-if="showSell && sellBlocked" class="small fg-3 mt-1">{{ sellBlocked }}</div>
           <RouterLink v-else-if="!showSell && detail?.deal" class="d-inline-block small mt-1" :to="{ name: 'deal', params: { id: detail.deal.id } }">
@@ -230,6 +234,7 @@ async function addCost() {
         <div class="col-12 lg:col-8 vstack gap-4">
           <VehiclePhotos :unit-id="unit.id" :vehicle="vehicleName(unit)" />
           <InterestedLeads :unit-id="unit.id" />
+          <RepairsCard :vehicle-id="unit.vehicle_id" />
 
           <DsCard title="Price & status">
             <form v-if="editable" class="vstack gap-4" @submit.prevent="save">

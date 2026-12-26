@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # E2E test of leads vs customers on a throwaway "ZZ Test" org. A person is a customer once they sign for a car
-# (deal contracted, funded or finalized) or come in for a showroom visit; everyone else is a lead. Cleans up after itself.
+# (deal contracted, funded or finalized); everyone else is a lead, even after a showroom visit. Cleans up after itself.
 set -u
 cd "$(dirname "$0")/../.."; source .env
 PSQL="docker compose exec -T postgres psql -U $POSTGRES_USER -d $POSTGRES_DB -At -v ON_ERROR_STOP=1"
@@ -23,6 +23,7 @@ DELETE FROM sales.inventory_price_history WHERE inventory_unit_id IN (SELECT id 
 DELETE FROM sales.inventory_unit WHERE dealership_id IN ('$D', '$D2');
 DELETE FROM sales.vehicle_acquisition WHERE dealership_id IN ('$D', '$D2');
 DELETE FROM platform.accounting_entry WHERE dealership_id IN ('$D', '$D2');
+DELETE FROM comm.message WHERE dealership_id IN ('$D', '$D2');
 DELETE FROM master.customer WHERE dealership_id IN ('$D', '$D2');
 DELETE FROM master.vehicle WHERE vin LIKE 'ZZL%';
 DELETE FROM platform.document_counter WHERE dealership_id IN ('$D', '$D2');
@@ -97,12 +98,12 @@ post '{"status":"shown"}' /api/customers/$BEN/lead; check "Ben came in" "$(code)
 post '{"status":"lost"}' /api/customers/$DAN/lead
 # Ann signs for the car (contracted) without a visit being marked
 post "{\"inventoryUnitId\":\"$U1\",\"dealType\":\"cash\",\"buyerId\":\"$ANN\"}" /api/deals; DL=$(id)
-get "/api/customers?kind=customer"; check "a quote alone doesn't make a customer" "$(names)" "Ben Test"
+get "/api/customers?kind=customer"; check "a quote or a visit alone doesn't make a customer" "$(names)" ""
 $PSQL -c "UPDATE sales.deal SET status = 'contracted' WHERE id = '$DL'" >/dev/null
-get "/api/customers?kind=customer"; check "visited or signed = customers" "$(names)" "Ann Test,Ben Test"
-get "/api/customers?kind=lead"; check "scheduled-not-visited and lost stay leads" "$(names)" "Cat Test,Dan Test"
+get "/api/customers?kind=customer"; check "signed = customer" "$(names)" "Ann Test"
+get "/api/customers?kind=lead"; check "visited, scheduled and lost stay leads" "$(names)" "Ben Test,Cat Test,Dan Test"
 get "/api/customers?q=Test"; check "buyer search finds everyone" "$(names)" "Ann Test,Ben Test,Cat Test,Dan Test"
-get "/api/customers/$BEN"; check "customer flag on the person" "$(grep -o '"isCustomer":true' <<<"$R")" '"isCustomer":true'
+get "/api/customers/$ANN"; check "customer flag on the person" "$(grep -o '"isCustomer":true' <<<"$R")" '"isCustomer":true'
 get "/api/customers?kind=lead" "x-dealership-id: $D2"; check "other rooftop sees none of them" "$(names)" ""
 post "$(person Gus 01 walk_in)" /api/leads "x-dealership-id: $D2"; check "the same phone at another rooftop is fine" "$(code)" "[200]"
 post '{"status":"contacted"}' /api/customers/$DAN/lead; check "reopen a lost lead" "$($PSQL -c "SELECT status FROM sales.lead WHERE customer_id = '$DAN'")" "contacted"

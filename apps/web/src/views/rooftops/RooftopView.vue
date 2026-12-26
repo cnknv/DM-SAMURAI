@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- Rooftop (owners and dealer admins): the selected rooftop's details, and the doc fee and tax rate new deals start with. -->
+<!-- Rooftop (owners and dealer admins): the selected rooftop's details, the doc fee and tax rate new deals start with,
+     and the service hours appointments are booked in. -->
 <script setup lang="ts">
 import { formatPhone } from '@dmsamurai/shared/phone';
 import { US_STATES, US_TIME_ZONES } from '@dmsamurai/shared/us';
@@ -8,22 +9,26 @@ import { api, ApiError, type Issue } from '../../api';
 import DsAlert from '../../components/ds/DsAlert.vue';
 import DsButton from '../../components/ds/DsButton.vue';
 import DsCard from '../../components/ds/DsCard.vue';
+import DsCheckbox from '../../components/ds/DsCheckbox.vue';
 import DsDate from '../../components/ds/DsDate.vue';
 import DsInput from '../../components/ds/DsInput.vue';
 import DsMoney from '../../components/ds/DsMoney.vue';
 import DsSelect from '../../components/ds/DsSelect.vue';
 import AppShell from '../../layouts/AppShell.vue';
 import { dealershipId, loadMe } from '../../session';
+import ServiceHoursCard from './ServiceHoursCard.vue';
 
 interface Rooftop {
   name: string; legal_name: string | null; address_line1: string | null; address_line2: string | null; city: string | null;
   state: string | null; postal_code: string | null; phone: string | null; dealer_license_no: string | null;
   dealer_license_expires: string | null; tax_id: string | null; timezone: string; default_doc_fee: string | null; sales_tax_rate: string | null;
+  sells_cars: boolean; has_service: boolean;
 }
 
 const f = reactive({
   name: '', legalName: '', addressLine1: '', addressLine2: '', city: '', state: '', postalCode: '', phone: '',
   dealerLicenseNo: '', dealerLicenseExpires: '', taxId: '', timezone: 'America/Chicago', defaultDocFee: '', salesTaxRate: '',
+  sellsCars: true, hasService: true,
 });
 const savedJson = ref('');
 const dirty = computed(() => JSON.stringify(f) !== savedJson.value);
@@ -43,6 +48,7 @@ async function load() {
       city: r.city ?? '', state: r.state ?? '', postalCode: r.postal_code ?? '', phone: r.phone ? formatPhone(r.phone) : '',
       dealerLicenseNo: r.dealer_license_no ?? '', dealerLicenseExpires: r.dealer_license_expires ?? '', taxId: r.tax_id ?? '',
       timezone: r.timezone, defaultDocFee: r.default_doc_fee ?? '0', salesTaxRate: r.sales_tax_rate ?? '0',
+      sellsCars: r.sells_cars, hasService: r.has_service,
     });
     savedJson.value = JSON.stringify(f);
     loaded.value = true;
@@ -83,6 +89,15 @@ async function save() {
     <DsAlert v-if="error && !loaded">{{ error }}</DsAlert>
 
     <form v-else-if="loaded" class="vstack gap-4" style="max-width: 56rem" @submit.prevent="save">
+      <DsCard title="What this rooftop does">
+        <div class="vstack gap-3">
+          <DsCheckbox v-model="f.sellsCars" switch label="Sells cars" hint="Inventory, deals, buy-here-pay-here loans, leads and sales paperwork." />
+          <DsCheckbox v-model="f.hasService" switch label="Repair shop" hint="Service: repair orders for customers' cars, and recon on your lot cars. Mobile mechanics too." />
+          <div v-if="errors.hasService" class="small fg-danger">{{ errors.hasService }}</div>
+          <p class="small fg-3 mb-0">Turning one off hides its menus and pages for everyone here. Nothing is deleted: turn it back on to see it again.</p>
+        </div>
+      </DsCard>
+
       <DsCard title="Rooftop">
         <div class="vstack gap-4">
           <div class="grid gap-4 md:grid-cols-2">
@@ -113,13 +128,14 @@ async function save() {
         </div>
       </DsCard>
 
-      <DsCard title="Deal defaults">
+      <DsCard :title="f.sellsCars ? 'Deal defaults' : 'Sales tax'">
         <div class="vstack gap-3">
           <div class="grid gap-4 md:grid-cols-3">
-            <DsMoney v-model="f.defaultDocFee" label="Doc fee" :error="errors.defaultDocFee" />
+            <DsMoney v-if="f.sellsCars" v-model="f.defaultDocFee" label="Doc fee" :error="errors.defaultDocFee" />
             <DsInput v-model="f.salesTaxRate" label="Sales tax %" inputmode="decimal" :maxlength="7" :error="errors.salesTaxRate" />
           </div>
-          <p class="small fg-3 mb-0">New deals start with these. Deals already started keep their own doc fee and tax rate.</p>
+          <p v-if="!f.sellsCars" class="small fg-3 mb-0">Charged on parts and taxed shop fees on repair invoices.</p>
+          <p v-else class="small fg-3 mb-0">New deals and repair invoices use the tax rate. Deals already started keep their own doc fee and tax rate.</p>
         </div>
       </DsCard>
 
@@ -127,5 +143,7 @@ async function save() {
       <DsAlert v-if="saved" theme="success">Saved.</DsAlert>
       <div><DsButton type="submit" :loading="busy" :disabled="!dirty">Save</DsButton></div>
     </form>
+    <!-- its own save: the rooftop form above doesn't carry it -->
+    <div v-if="loaded && f.hasService" class="mt-6" style="max-width: 56rem"><ServiceHoursCard /></div>
   </AppShell>
 </template>

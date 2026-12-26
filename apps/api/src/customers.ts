@@ -22,6 +22,7 @@ const optionalText = (max: number) => text(max).transform((v) => v || null).null
 
 const ListQuery = z.object({
   kind: z.enum(['customer', 'lead']).optional(),   // none: everyone (the deal desk's buyer search)
+  customerKind: z.enum(['sales', 'service', 'both']).optional(), // customers who bought, who came to the shop, or both
   q: z.string().trim().max(100).optional(),
   page: z.coerce.number().int().min(1).max(10_000).default(1),
   pageSize: z.coerce.number().int().min(5).max(100).default(25),
@@ -114,12 +115,13 @@ export function registerCustomerRoutes(app: FastifyInstance) {
   app.get('/api/customers', async (req, reply) => {
     const parsed = ListQuery.safeParse(req.query);
     if (!parsed.success) return badInput(reply, parsed.error);
-    const { kind, q, page, pageSize } = parsed.data;
+    const { kind, customerKind, q, page, pageSize } = parsed.data;
     return inDealership(req, async (db) => {
       const k = kysely(db);
       let query = k.selectFrom('master.v_customer_list as v')
         .leftJoin('sales.lead as sl', 'sl.id', 'v.lead_id').leftJoin('platform.app_user as au', 'au.id', 'sl.assigned_user_id');
       if (kind) query = query.where('v.is_customer', '=', kind === 'customer');
+      if (customerKind) query = query.where('v.customer_kind', '=', customerKind);
       if (q) {
         const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
         const digits = q.replace(/\D/g, '');
@@ -151,7 +153,7 @@ export function registerCustomerRoutes(app: FastifyInstance) {
         k.selectFrom('sales.v_deal_list').select(['id', 'deal_number', 'deal_type', 'status', 'contract_date', 'stock_number',
           'model_year', 'make', 'model', 'trim', 'selling_price']).where('buyer_id', '=', customer.id).orderBy('created_at', 'desc').execute(),
         latestLead(k, customer.id),
-        k.selectFrom('master.v_customer_list').select(['is_customer', 'interested_in']).where('id', '=', customer.id).executeTakeFirst(),
+        k.selectFrom('master.v_customer_list').select(['is_customer', 'interested_in', 'customer_kind']).where('id', '=', customer.id).executeTakeFirst(),
         k.selectFrom('master.customer_contact_point').select('channel').where('customer_id', '=', customer.id)
           .where('channel', 'in', ['mobile', 'email']).execute(),
         // texts and emails about their showroom visits
@@ -163,7 +165,7 @@ export function registerCustomerRoutes(app: FastifyInstance) {
       return {
         customer, phone: phone?.value ?? null, phoneType: phone?.channel ?? 'mobile',
         email: points.find((p) => p.channel === 'email')?.value ?? null, address: address ?? null, deals,
-        isCustomer: !!kind?.is_customer, lead: lead ? { ...lead, interested_in: kind?.interested_in ?? null } : null,
+        isCustomer: !!kind?.is_customer, customerKind: kind?.customer_kind ?? null, lead: lead ? { ...lead, interested_in: kind?.interested_in ?? null } : null,
         interests: lead ? await interestsOf(k, lead.id) : [],
         notify: {
           messages,

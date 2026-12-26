@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Notices to customers. Loans: payment receipts, reminders before the due date, past-due notices. Showroom visits (leads):
-// a confirmation when one is scheduled or moved, a reminder before it. Each goes as a text to their mobile number and/or
+// a confirmation when one is scheduled or moved, a reminder before it. Service appointments: the same, plus a
+// cancellation, each with the customer's link to change or cancel. Each goes as a text to their mobile number and/or
 // an email, on the channels ticked in Integrations (or by staff), through send() (consent, quiet hours, A2P, STOP apply).
 // The API sends receipts, confirmations and "send now"; the worker's hourly run sends reminders and past-due notices.
 import { sql, type Kysely } from 'kysely';
 import type { DB } from './db-types.js';
+import { appointmentUrl, bookingUrl, visitUrl } from './booking.js';
 import { money, toCents } from './money.js';
 import { send, settingsRow, type SendOutcome } from './send.js';
 
@@ -105,9 +107,50 @@ export async function notifyVisit(k: Kysely<DB>, dealershipId: string, leadId: s
       date: new Intl.DateTimeFormat(locale, { weekday: 'long', month: 'long', day: 'numeric', timeZone: l.timezone }).format(at),
       time: new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', timeZone: l.timezone }).format(at),
     },
+    links: { appointment: visitUrl(leadId) },
   };
   return sendToCustomer(k, dealershipId, l.customer_id, { purpose: notice, template: VISIT_TEMPLATES[notice], vars,
     channels: opts.channels, related: { type: 'lead', id: leadId }, sentBy: opts.sentBy });
+}
+
+export type ServiceAppointmentNotice = 'confirmation' | 'reminder' | 'cancelled';
+const SERVICE_TEMPLATES: Record<ServiceAppointmentNotice, { template: string; purpose: VisitNotice }> = {
+  confirmation: { template: 'service_appt_confirmation', purpose: 'appointment_confirmation' },
+  reminder: { template: 'service_appt_reminder', purpose: 'appointment_reminder' },
+  cancelled: { template: 'service_appt_cancelled', purpose: 'appointment_confirmation' },
+};
+
+/**
+ * A service appointment confirmation, reminder or cancellation, on the given channels, in the caller's transaction.
+ * Nothing for someone marked do-not-contact, or (confirmation, reminder) when the appointment isn't booked any more.
+ */
+export async function notifyServiceAppointment(k: Kysely<DB>, dealershipId: string, appointmentId: string,
+  notice: ServiceAppointmentNotice, opts: { channels: NoticeChannel[]; sentBy: string | null }): Promise<Sent[]> {
+  const a = await k.selectFrom('service.service_appointment as a').innerJoin('master.customer as c', 'c.id', 'a.customer_id')
+    .innerJoin('platform.dealership as d', 'd.id', 'a.dealership_id').leftJoin('master.vehicle as v', 'v.id', 'a.vehicle_id')
+    .select(['a.scheduled_at', 'a.status', 'a.vehicle_description', 'c.id as customer_id', 'c.do_not_contact', 'c.preferred_language', 'd.timezone',
+      sql<boolean>`d.online_booking AND d.has_service AND d.is_active`.as('books_online'),
+      sql<string | null>`concat_ws(' ', v.model_year, v.make, v.model)`.as('vehicle'),
+      sql<string>`coalesce(c.first_name, c.business_name, '')`.as('first_name')])
+    .where('a.id', '=', appointmentId).executeTakeFirstOrThrow();
+  const booked = ['scheduled', 'confirmed'].includes(a.status);
+  if (!opts.channels.length || a.do_not_contact || (notice === 'cancelled' ? booked : !booked)) return [];
+  const es = a.preferred_language === 'es';
+  const locale = es ? 'es-US' : 'en-US';
+  const at = new Date(a.scheduled_at);
+  const vars = {
+    customer: { first_name: a.first_name },
+    vehicle: { name: a.vehicle || a.vehicle_description || (es ? 'vehículo' : 'car') },
+    appointment: {
+      date: new Intl.DateTimeFormat(locale, { weekday: 'long', month: 'long', day: 'numeric', timeZone: a.timezone }).format(at),
+      time: new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', timeZone: a.timezone }).format(at),
+    },
+    // with online booking off, "book again" opens their own (cancelled) appointment page, which says to call
+    links: { appointment: appointmentUrl(appointmentId), book: a.books_online ? bookingUrl(dealershipId) : appointmentUrl(appointmentId) },
+  };
+  const t = SERVICE_TEMPLATES[notice];
+  return sendToCustomer(k, dealershipId, a.customer_id, { purpose: t.purpose, template: t.template, vars, channels: opts.channels,
+    related: { type: 'service_appointment', id: appointmentId }, sentBy: opts.sentBy });
 }
 
 /**
@@ -136,6 +179,24 @@ export async function queueVisitReminders(k: Kysely<DB>, dealershipId: string): 
     } catch (err) {
       await sql`ROLLBACK TO SAVEPOINT notice`.execute(k);
       errors.push(`appointment_reminder: ${(err as Error).message}`); // no addresses or bodies in logs
+    }
+  }
+  // service appointments: the same rule, the same N hours
+  const { rows: service } = await sql<{ id: string }>`
+    SELECT a.id FROM service.service_appointment a
+     WHERE a.status IN ('scheduled', 'confirmed') AND a.scheduled_at > now() AND a.scheduled_at <= now() + ${hours}
+       AND NOT EXISTS (SELECT 1 FROM comm.message m WHERE m.related_type = 'service_appointment' AND m.related_id = a.id
+         AND ((m.purpose = 'appointment_reminder' AND m.queued_at > a.scheduled_at - ${hours} - interval '1 hour')
+           OR (m.purpose = 'appointment_confirmation' AND m.queued_at > a.scheduled_at - ${hours})))`.execute(k);
+  for (const d of service) {
+    await sql`SAVEPOINT notice`.execute(k);
+    try {
+      queued += (await notifyServiceAppointment(k, dealershipId, d.id, 'reminder', { channels, sentBy: null }))
+        .filter((x) => x.outcome.status !== 'blocked').length;
+      await sql`RELEASE SAVEPOINT notice`.execute(k);
+    } catch (err) {
+      await sql`ROLLBACK TO SAVEPOINT notice`.execute(k);
+      errors.push(`service appointment_reminder: ${(err as Error).message}`);
     }
   }
   return { queued, errors };

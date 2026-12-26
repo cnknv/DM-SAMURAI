@@ -4,7 +4,7 @@ import { api, ApiError } from './api';
 
 export interface Me {
   user: { name: string; email: string; twoFactorEnabled: boolean };
-  dealerships: { id: string; name: string; roles: string[]; requiresTwoFactor: boolean }[];
+  dealerships: { id: string; name: string; roles: string[]; requiresTwoFactor: boolean; sellsCars: boolean; hasService: boolean }[];
 }
 
 export const me = ref<Me | null>(null);
@@ -38,6 +38,13 @@ export const myRoles = computed(() => {
 export const isOwner = computed(
   () => !!me.value?.dealerships.find((d) => d.id === dealershipId.value)?.roles.includes('owner'),
 );
+
+/** What the selected rooftop does: sells cars (inventory, deals, loans, leads), runs a repair shop, or both. */
+const current = computed(() => me.value?.dealerships.find((d) => d.id === dealershipId.value));
+export const sellsCars = computed(() => current.value?.sellsCars ?? true);
+export const hasService = computed(() => current.value?.hasService ?? true);
+/** a page of a department the rooftop has turned off */
+export const deptOff = (dept: 'sales' | 'service' | undefined) => (dept === 'sales' && !sellsCars.value) || (dept === 'service' && !hasService.value);
 
 /** Owner or dealer admin: Rooftop, Paperwork and Users. Integrations and Rooftops stay owner-only. */
 export const isAdmin = computed(() => isOwner.value || myRoles.value.includes('admin'));

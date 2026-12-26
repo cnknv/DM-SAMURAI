@@ -68,3 +68,23 @@ export async function inDealership<T>(
     db.release();
   }
 }
+
+/**
+ * Public pages (no one signed in) that act for one rooftop: the same transaction and app.dealership_id as
+ * inDealership, so row-level security still applies. The caller has checked the rooftop takes such requests.
+ */
+export async function asRooftop<T>(dealershipId: string, fn: (db: pg.PoolClient) => Promise<T>): Promise<T> {
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    await db.query("SELECT set_config('app.dealership_id', $1, true)", [dealershipId]);
+    const result = await fn(db);
+    await db.query('COMMIT');
+    return result;
+  } catch (err) {
+    await db.query('ROLLBACK');
+    throw err;
+  } finally {
+    db.release();
+  }
+}

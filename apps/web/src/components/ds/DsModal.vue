@@ -28,7 +28,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <dialog ref="el" class="dialog" :class="size && `dialog-${size}`" :aria-labelledby="titleId">
+  <!-- scrollable: a tall form scrolls inside; the header and footer buttons stay on screen -->
+  <dialog ref="el" class="dialog dialog-scrollable" :class="size && `dialog-${size}`" :aria-labelledby="titleId">
     <div class="dialog-header">
       <h2 :id="titleId" class="dialog-title">{{ title }}</h2>
       <button type="button" class="btn-close" data-bs-dismiss="dialog" aria-label="Close"></button>

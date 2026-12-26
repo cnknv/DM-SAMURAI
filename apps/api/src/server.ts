@@ -6,6 +6,7 @@ import { createLocalCipher } from '@dmsamurai/shared/crypto';
 import { fromNodeHeaders } from 'better-auth/node';
 import Fastify from 'fastify';
 import { registerAccountRoutes } from './account.js';
+import { registerAppointmentRoutes } from './appointments.js';
 import { registerCustomerRoutes } from './customers.js';
 import { registerDealRoutes } from './deals.js';
 import { registerLoanRoutes } from './loans.js';
@@ -21,6 +22,8 @@ import { registerFacebookRoutes } from './facebook.js';
 import { registerUserRoutes } from './users.js';
 import { registerVinRoutes } from './vin.js';
 import { registerInboxRoutes } from './inbox.js';
+import { registerPartRoutes } from './parts.js';
+import { registerServiceRoutes } from './service.js';
 import { registerWebhookRoutes } from './webhooks.js';
 import { HttpError, inDealership, requireSession } from './tenant.js';
 
@@ -93,6 +96,9 @@ registerIntegrationRoutes(app);
 registerFacebookRoutes(app);
 registerWebhookRoutes(app);
 registerInboxRoutes(app);
+registerServiceRoutes(app);
+registerAppointmentRoutes(app);
+registerPartRoutes(app);
 registerPaperworkRoutes(app);
 await registerPhotoRoutes(app);
 
@@ -100,12 +106,13 @@ await registerPhotoRoutes(app);
 app.get('/api/me', async (req) => {
   const session = await requireSession(req);
   const { rows } = await pool.query<{
-    dealership_id: string; name: string; role_codes: string[]; requires_two_factor: boolean;
+    dealership_id: string; name: string; role_codes: string[]; requires_two_factor: boolean; sells_cars: boolean; has_service: boolean;
   }>('SELECT * FROM platform.dealerships_for_user($1)', [session.user.id]);
   return {
     user: { name: session.user.name, email: session.user.email, twoFactorEnabled: !!session.user.twoFactorEnabled },
     dealerships: rows.map((r) => ({
       id: r.dealership_id, name: r.name, roles: r.role_codes, requiresTwoFactor: r.requires_two_factor,
+      sellsCars: r.sells_cars, hasService: r.has_service,
     })),
   };
 });

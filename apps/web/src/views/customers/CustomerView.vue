@@ -19,7 +19,8 @@ import { DEAL_STATUS, DEAL_TYPES, dealTone } from '../deals/deal';
 import { vehicleName, type InventoryRow } from '../inventory/inventory';
 import CustomerFields from './CustomerFields.vue';
 import LeadCars, { type Interest } from './LeadCars.vue';
-import { customerBody, customerErrors, emptyCustomer, LEAD_SOURCES, LEAD_STATUS } from './customer';
+import RepairsCard from '../service/RepairsCard.vue';
+import { CUSTOMER_KINDS, customerBody, customerErrors, emptyCustomer, LEAD_SOURCES, LEAD_STATUS } from './customer';
 
 interface Detail {
   customer: { id: string; customer_number: string; customer_type: string; first_name: string | null; middle_name: string | null;
@@ -28,7 +29,7 @@ interface Detail {
   address: { line1: string; line2: string | null; city: string; state: string | null; postal_code: string | null; county: string | null } | null;
   deals: { id: string; deal_number: string; deal_type: string; status: string; contract_date: string | null; stock_number: string;
     model_year: number; make: string; model: string; trim: string | null; selling_price: string; [k: string]: unknown }[];
-  isCustomer: boolean;
+  isCustomer: boolean; customerKind: string | null;
   lead: { id: string; status: string; source: string; appointment_at: string | null; interested_in: string | null; lost_reason: string | null } | null;
   interests: Interest[];
   salesperson: { id: string; name: string } | null;
@@ -185,7 +186,7 @@ const title = computed(() => (isNew.value ? 'Add lead' : form.value.customerType
     <div class="d-flex flex-wrap align-items-center gap-3 mb-6">
       <h1 class="h2 mb-0">{{ title }}</h1>
       <span v-if="detail" class="id fg-3">{{ detail.customer.customer_number }}</span>
-      <DsBadge v-if="detail" :theme="detail.isCustomer ? 'success' : 'info'">{{ detail.isCustomer ? 'Customer' : 'Lead' }}</DsBadge>
+      <DsBadge v-if="detail" :theme="detail.isCustomer ? 'success' : 'info'">{{ detail.isCustomer ? `${CUSTOMER_KINDS[detail.customerKind ?? ''] ?? ''} customer`.trim() : 'Lead' }}</DsBadge>
     </div>
 
     <div class="vstack gap-4" style="max-width: 64rem">
@@ -269,6 +270,8 @@ const title = computed(() => (isNew.value ? 'Add lead' : form.value.customerType
           <template #cell-selling_price="{ row }">{{ formatMoney(row.selling_price, true) }}</template>
         </DsTable>
       </DsCard>
+
+      <RepairsCard v-if="detail && !isNew" :customer-id="detail.customer.id" />
     </div>
   </AppShell>
 </template>

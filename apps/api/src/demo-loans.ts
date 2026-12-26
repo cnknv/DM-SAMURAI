@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Demo buy-here-pay-here loans, more sold cars and a few open deals, for trying the app. Never run it on a real dealer's data.
+// Demo buy-here-pay-here loans, more sold cars, a few open deals and the service department (demo-service.ts), for trying the app. Never run it on a real dealer's data.
 //   docker compose exec -w /app/api app node dist/demo-loans.js [dealership-id]
 // Also part of "Start with demo data" in the first-run wizard (setup.ts) and ./db/seed/load-demo.sh.
 // Everything goes through the app's own API as a short-lived "Demo Data" owner, so the deals, loans, payments and books
@@ -13,6 +13,7 @@ import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { pool } from './db.js';
 import { drawDemoPictures } from './demo.js';
+import { loadDemoService } from './demo-service.js';
 
 const fail = (msg: string): never => {
   throw new Error(`demo loans: ${msg}`);
@@ -111,7 +112,7 @@ export async function loadDemoLoans(dealershipIdArg?: string): Promise<string> {
     return (text ? JSON.parse(text) : {}) as T;
   }
 
-  let loans = 0, sold = 0, open = 0;
+  let loans = 0, sold = 0, open = 0, service = '';
   try {
     await api('/api/password-link/use', { token, password });
     await api('/api/auth/sign-in/email', { email: DEMO_EMAIL, password });
@@ -191,6 +192,7 @@ export async function loadDemoLoans(dealershipIdArg?: string): Promise<string> {
       await sell(s.car, s.buyer, s.ago, s.type, s.down ?? 0, terms, !s.open);
       if (s.open) open++; else sold++;
     }
+    service = await loadDemoService(api, { db, dealershipId, org: shop.org, today });
   } finally {
     // the demo login goes away; its deals are credited to the owner
     await db.query('UPDATE sales.deal SET salesperson_id = $1 WHERE salesperson_id = $2', [owner.id, demo.id]).catch(() => {});
@@ -202,7 +204,7 @@ export async function loadDemoLoans(dealershipIdArg?: string): Promise<string> {
     await db.end();
   }
   await drawDemoPictures(dealershipId);
-  return `${shop.name}: ${loans} loans, ${sold} more sold cars, ${open} open deals`;
+  return `${shop.name}: ${loans} loans, ${sold} more sold cars, ${open} open deals; service: ${service}`;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
