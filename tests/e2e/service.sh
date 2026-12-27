@@ -20,6 +20,9 @@ DELETE FROM auth."user" WHERE email LIKE '%@e5e.example';
 DELETE FROM auth."rateLimit" WHERE key LIKE '%/sign-in/%' OR key LIKE '%/two-factor/%';
 DELETE FROM platform.accounting_entry WHERE dealership_id = '$D';
 DELETE FROM platform.outbox_event WHERE dealership_id = '$D';
+DELETE FROM comm.message WHERE dealership_id = '$D';
+DELETE FROM comm.settings WHERE dealership_id = '$D';
+DELETE FROM service.service_reminder WHERE dealership_id = '$D';
 DELETE FROM service.part_transaction WHERE part_id IN (SELECT id FROM service.part WHERE dealership_id = '$D');
 DELETE FROM service.ro_payment WHERE repair_order_id IN (SELECT id FROM service.repair_order WHERE dealership_id = '$D');
 DELETE FROM sales.deal WHERE dealership_id = '$D';
@@ -44,7 +47,6 @@ DELETE FROM platform.audit_log WHERE dealership_id = '$D' OR user_id IN (SELECT 
 DELETE FROM platform.password_link WHERE user_id IN (SELECT id FROM platform.app_user WHERE organization_id = '$ORG');
 DELETE FROM platform.user_role WHERE dealership_id = '$D';
 DELETE FROM platform.app_user WHERE organization_id = '$ORG';
-DELETE FROM comm.settings WHERE dealership_id = '$D';
 DELETE FROM platform.dealership WHERE id = '$D';
 DELETE FROM platform.organization WHERE id = '$ORG';
 SQL

@@ -35,6 +35,12 @@ export const OUTCOMES: Record<string, string> = {
   promise: 'Promised to pay', paid: 'Paid', refused: 'Refused to pay', no_answer: 'No answer', left_message: 'Left a message', wrong_number: 'Wrong number',
   dispute: 'Disputes the debt', bankruptcy_claimed: 'Says bankruptcy', other: 'Other',
 };
+export const FOLLOW_UP: Record<string, string> = { promise_due: 'Promise due', promise_broken: 'Broken promise', no_contact: 'Not called in 3 days' };
+const FOLLOW_UP_TONES: Record<string, Tone> = { promise_due: 'info', promise_broken: 'danger', no_contact: 'warning' };
+export const followUpTone = (reason: string) => toneBadge(FOLLOW_UP_TONES[reason] ?? 'neutral');
+export const REPO_STATUS: Record<string, string> = {
+  ordered: 'Ordered', recovered: 'Car recovered', redeemed: 'Redeemed', reinstated: 'Reinstated', closed: 'Back in stock', sold: 'Sold', cancelled: 'Cancelled',
+};
 export const PROMISE_STATUS: Record<string, string> = { open: 'Promised', kept: 'Kept', partially_kept: 'Part kept', broken: 'Broken' };
 const PROMISE_TONES: Record<string, Tone> = { open: 'info', kept: 'success', partially_kept: 'warning', broken: 'danger' };
 export const promiseTone = (status: string) => toneBadge(PROMISE_TONES[status] ?? 'neutral');

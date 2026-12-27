@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Notices to customers. Loans: payment receipts, reminders before the due date, past-due notices. Showroom visits (leads):
 // a confirmation when one is scheduled or moved, a reminder before it. Service appointments: the same, plus a
-// cancellation, each with the customer's link to change or cancel. Each goes as a text to their mobile number and/or
+// cancellation, each with the customer's link to change or cancel. Repair orders: the estimate with its approval link,
+// "your car is ready" when the work is done, and maintenance reminders N months after a visit. Each goes as a text to their mobile number and/or
 // an email, on the channels ticked in Integrations (or by staff), through send() (consent, quiet hours, A2P, STOP apply).
 // The API sends receipts, confirmations and "send now"; the worker's hourly run sends reminders and past-due notices.
 import { sql, type Kysely } from 'kysely';
 import type { DB } from './db-types.js';
-import { appointmentUrl, bookingUrl, visitUrl } from './booking.js';
+import { appointmentUrl, bookingUrl, estimateUrl, visitUrl } from './booking.js';
 import { money, toCents } from './money.js';
 import { send, settingsRow, type SendOutcome } from './send.js';
 
@@ -18,7 +19,9 @@ const VISIT_TEMPLATES: Record<VisitNotice, string> = { appointment_confirmation:
 export type NoticeChannel = 'sms' | 'email';
 export const NOTICE_CHANNELS: NoticeChannel[] = ['sms', 'email'];
 /** the channels a notice goes out on by itself, from comm.settings.auto_notices ('payment_receipt.sms', …) */
-export const autoChannels = (autoNotices: string[], notice: LoanNotice | VisitNotice) =>
+export type ServiceNotice = 'vehicle_ready' | 'maintenance_reminder';
+export const SERVICE_NOTICES: ServiceNotice[] = ['vehicle_ready', 'maintenance_reminder'];
+export const autoChannels = (autoNotices: string[], notice: LoanNotice | VisitNotice | ServiceNotice) =>
   NOTICE_CHANNELS.filter((c) => autoNotices.includes(`${notice}.${c}`));
 
 /** "1234.5" → "$1,234.50" (money stays a string) */
@@ -151,6 +154,73 @@ export async function notifyServiceAppointment(k: Kysely<DB>, dealershipId: stri
   const t = SERVICE_TEMPLATES[notice];
   return sendToCustomer(k, dealershipId, a.customer_id, { purpose: t.purpose, template: t.template, vars, channels: opts.channels,
     related: { type: 'service_appointment', id: appointmentId }, sentBy: opts.sentBy });
+}
+
+/**
+ * A repair order message to its customer, in the caller's transaction: the estimate (with the approval link) or
+ * "your car is ready". The amount (estimate total, or balance due) comes from the caller, which has the RO's totals.
+ * Nothing for an internal RO or someone marked do-not-contact. Throws TemplateError like notifyLoan.
+ */
+export async function notifyRo(k: Kysely<DB>, dealershipId: string, roId: string, notice: 'estimate' | 'vehicle_ready',
+  opts: { channels: NoticeChannel[]; sentBy: string | null; amount: string }): Promise<Sent[]> {
+  const r = await k.selectFrom('service.repair_order as ro').innerJoin('master.vehicle as v', 'v.id', 'ro.vehicle_id')
+    .leftJoin('master.customer as c', 'c.id', 'ro.customer_id')
+    .select(['ro.ro_number', 'c.id as customer_id', 'c.do_not_contact', 'c.preferred_language',
+      sql<string>`concat_ws(' ', v.model_year, v.make, v.model)`.as('vehicle'),
+      sql<string>`coalesce(c.first_name, c.business_name, '')`.as('first_name')])
+    .where('ro.id', '=', roId).executeTakeFirstOrThrow();
+  if (!opts.channels.length || !r.customer_id || r.do_not_contact) return [];
+  const vars = {
+    customer: { first_name: r.first_name },
+    vehicle: { name: r.vehicle },
+    ro: { number: r.ro_number, balance: dollars(opts.amount) },
+    estimate: { amount: dollars(opts.amount) },
+    links: { estimate: estimateUrl(roId) },
+  };
+  return sendToCustomer(k, dealershipId, r.customer_id, {
+    purpose: notice === 'estimate' ? 'ro_estimate_approval' : 'vehicle_ready', template: notice === 'estimate' ? 'ro_estimate_approval' : 'vehicle_ready',
+    vars, channels: opts.channels, related: { type: 'repair_order', id: roId }, sentBy: opts.sentBy });
+}
+
+/**
+ * The hourly run's maintenance reminders for one rooftop: each pending one whose day has come, sent between 10:00 and
+ * 18:00 the rooftop's time, then marked sent (or dismissed when there's nothing to send it to). With online booking
+ * on, the message has the booking link; otherwise it says to call.
+ */
+export async function queueMaintenanceReminders(k: Kysely<DB>, dealershipId: string): Promise<{ queued: number; errors: string[] }> {
+  const s = await settingsRow(k, dealershipId);
+  const channels = autoChannels(s.auto_notices, 'maintenance_reminder');
+  const { rows: [d] } = await sql<{ open: boolean; books_online: boolean; today: string }>`
+    SELECT extract(hour FROM now() AT TIME ZONE timezone) BETWEEN 10 AND 17 AS open,
+           online_booking AND has_service AND is_active AS books_online, (now() AT TIME ZONE timezone)::date::text AS today
+      FROM platform.dealership WHERE id = ${dealershipId}`.execute(k);
+  if (!channels.length || !d?.open) return { queued: 0, errors: [] };
+  const due = await k.selectFrom('service.service_reminder as r').innerJoin('master.customer as c', 'c.id', 'r.customer_id')
+    .innerJoin('master.vehicle as v', 'v.id', 'r.vehicle_id')
+    .select(['r.id', 'r.customer_id', 'c.do_not_contact', sql<string>`concat_ws(' ', v.model_year, v.make, v.model)`.as('vehicle'),
+      sql<string>`coalesce(c.first_name, c.business_name, '')`.as('first_name')])
+    .where('r.status', '=', 'pending').where('r.reminder_type', '=', 'maintenance_due').where('r.due_date', '<=', d.today)
+    .orderBy('r.due_date').limit(200).execute();
+  let queued = 0;
+  const errors: string[] = [];
+  for (const r of due) {
+    await sql`SAVEPOINT notice`.execute(k);
+    try {
+      const sent = r.do_not_contact ? [] : await sendToCustomer(k, dealershipId, r.customer_id, {
+        purpose: 'maintenance_reminder', template: d.books_online ? 'maintenance_reminder' : 'maintenance_reminder_call',
+        vars: { customer: { first_name: r.first_name }, vehicle: { name: r.vehicle }, links: { book: bookingUrl(dealershipId) } },
+        channels, related: { type: 'service_reminder', id: r.id }, sentBy: null });
+      const ok = sent.filter((x) => x.outcome.status !== 'blocked');
+      queued += ok.length;
+      await k.updateTable('service.service_reminder').set(ok.length
+        ? { status: 'sent', sent_at: sql`now()`, channel: ok[0]!.channel } : { status: 'dismissed' }).where('id', '=', r.id).execute();
+      await sql`RELEASE SAVEPOINT notice`.execute(k);
+    } catch (err) {
+      await sql`ROLLBACK TO SAVEPOINT notice`.execute(k);
+      errors.push(`maintenance_reminder: ${(err as Error).message}`); // stays pending; tried again next hour
+    }
+  }
+  return { queued, errors };
 }
 
 /**

@@ -5,7 +5,7 @@
 // row-level security applies to it like to any request. Provider calls happen outside transactions.
 import { createLocalCipher } from '@dmsamurai/shared/crypto';
 import { kysely } from '@dmsamurai/shared/kysely';
-import { queueLoanNotices, queueVisitReminders } from '@dmsamurai/shared/notify';
+import { queueLoanNotices, queueMaintenanceReminders, queueVisitReminders } from '@dmsamurai/shared/notify';
 import { sendSendgridEmail, sendTwilioSms, serverDefault, type SendResult } from '@dmsamurai/shared/providers';
 import { replyAddress } from '@dmsamurai/shared/webhooks';
 import nodemailer from 'nodemailer';
@@ -200,6 +200,20 @@ async function remindVisits() {
   }
 }
 
+// maintenance reminders whose day has come (the API books them when a customer RO is invoiced)
+async function remindMaintenance() {
+  const { rows } = await pool.query<{ id: string }>('SELECT service.dealerships_with_due_reminders() AS id');
+  for (const { id } of rows) {
+    try {
+      const r = await inDealership(id, (db) => queueMaintenanceReminders(kysely(db), id));
+      if (r.queued) console.log(`maintenance: dealership ${id}: ${r.queued} reminder(s) queued`);
+      for (const e of r.errors) console.error(`maintenance: dealership ${id}: reminder not sent: ${e}`);
+    } catch (err) {
+      console.error(`maintenance: dealership ${id}: ${(err as Error).message}`);
+    }
+  }
+}
+
 // shortcut: polls the message table every 5 s instead of pg-boss jobs; move to pg-boss (or LISTEN/NOTIFY)
 // when the worker has jobs that need scheduling, retries and dashboards of their own.
 let stopping = false;
@@ -210,7 +224,8 @@ const timer = setInterval(() => {
 // the loan run shares the queue with sending, so the two never overlap
 const queueLoanRun = () => {
   running = running.then(() => (stopping ? undefined : assessLoans())).catch((err) => console.error('loans:', (err as Error).message))
-    .then(() => (stopping ? undefined : remindVisits())).catch((err) => console.error('visits:', (err as Error).message));
+    .then(() => (stopping ? undefined : remindVisits())).catch((err) => console.error('visits:', (err as Error).message))
+    .then(() => (stopping ? undefined : remindMaintenance())).catch((err) => console.error('maintenance:', (err as Error).message));
 };
 queueLoanRun();
 const loanTimer = setInterval(queueLoanRun, LOAN_RUN_MS);

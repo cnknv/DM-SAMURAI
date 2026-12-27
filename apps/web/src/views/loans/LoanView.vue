@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- One BHPH loan: what's owed and the payoff today, taking a payment (with its receipt), collections (calls, promises,
-     returned payments), texts and emails to the borrower (consent, send now, what was sent), the schedule and the history. -->
+     returned payments; collector, deferrals, repossession, charge-off in CollectionTools), texts and emails to the
+     borrower (consent, send now, what was sent), the schedule and the history. -->
 <script setup lang="ts">
 import { computed, reactive, ref, useTemplateRef, watch } from 'vue';
 import { useRoute } from 'vue-router';
@@ -17,6 +18,7 @@ import DsTable from '../../components/ds/DsTable.vue';
 import DsTabs from '../../components/ds/DsTabs.vue';
 import NotifyCard from '../../components/NotifyCard.vue';
 import PdfPreview from '../../components/PdfPreview.vue';
+import CollectionTools, { type CollectionsInfo } from './CollectionTools.vue';
 import { formatDate, formatMoment, formatMoney } from '../../format';
 import AppShell from '../../layouts/AppShell.vue';
 import { dealershipId, myRoles } from '../../session';
@@ -26,7 +28,7 @@ import {
   OUTCOMES, PROMISE_STATUS, promiseTone, SCHEDULE_STATUS, scheduleTone,
 } from './loan';
 
-interface Detail {
+interface Detail extends CollectionsInfo {
   loan: {
     id: string; account_number: string; status: string; deal_id: string; borrower_id: string; borrower_name: string; borrower_phone: string | null;
     customer_number: string; vin: string; model_year: number; make: string; model: string; stock_number: string | null; deal_number: string;
@@ -255,6 +257,9 @@ const signed = (v: string) => (v === '0.00' ? '' : v.startsWith('-') ? `− ${fo
               </DsTable>
             </div>
           </DsCard>
+
+          <CollectionTools v-if="detail.canCollect" :key="detail.loan.id + detail.loan.status + (detail.repo?.status ?? '')" :loan-id="detail.loan.id"
+            :status="detail.loan.status" :days-past-due="detail.loan.days_past_due" :info="detail" :payoff="detail.payoff?.total ?? null" :today="today" @changed="load" />
 
           <NotifyCard v-if="detail.canCollect" :info="detail" :send-url="`/api/loans/${detail.loan.id}/notify`" :messages-url="`/api/loans/${detail.loan.id}/messages`" :notices="NOTICES"
             :customer-id="detail.loan.borrower_id" :unavailable="detail.payments.length ? {} : { payment_receipt: 'No payments yet.' }"

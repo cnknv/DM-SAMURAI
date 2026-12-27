@@ -186,10 +186,13 @@ export interface BhphPromiseToPay {
 
 export interface BhphRepossession {
   assigned_to_vendor_id: string | null;
+  created_at: Generated<Timestamp>;
+  created_by: string | null;
   deficiency_balance: Numeric | null;
   deficiency_notice_sent_at: string | null;
   id: Generated<string>;
   loan_account_id: string;
+  note: string | null;
   ordered_at: string;
   personal_property_inventory: string | null;
   personal_property_returned_at: string | null;
@@ -210,6 +213,7 @@ export interface BhphRepossession {
 export interface BhphStateRule {
   allows_precomputed_interest: boolean | null;
   allows_starter_interrupt: boolean | null;
+  deferral_fee_max_amount: Numeric | null;
   late_fee_grace_days: number | null;
   late_fee_max_amount: Numeric | null;
   late_fee_max_pct: Numeric | null;
@@ -374,6 +378,7 @@ export interface CommSettings {
   sms_enabled: Generated<boolean>;
   stop_footer_sms: Generated<string>;
   updated_at: Generated<Timestamp>;
+  maintenance_reminder_months: Generated<number>;
   visit_reminder_hours: Generated<number>;
 }
 
@@ -1471,6 +1476,7 @@ export interface ServiceRepairOrder {
   authorization_method: string | null;
   authorized_amount: Numeric | null;
   authorized_at: Timestamp | null;
+  authorized_by_name: string | null;
   closed_at: Timestamp | null;
   comeback_of_ro_id: string | null;
   completed_at: Timestamp | null;

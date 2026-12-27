@@ -9,6 +9,7 @@ import { computed, reactive, ref, useTemplateRef, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import JobPhotos from './JobPhotos.vue';
 import { api, ApiError, type Issue } from '../../api';
+import NotifyCard, { type NotifyInfo } from '../../components/NotifyCard.vue';
 import PdfPreview from '../../components/PdfPreview.vue';
 import DsAlert from '../../components/ds/DsAlert.vue';
 import DsBadge from '../../components/ds/DsBadge.vue';
@@ -64,6 +65,23 @@ function photosChanged(d: RoDetail) {
   detail.value = { ...detail.value, jobs: detail.value.jobs.map((x) => ({ ...x, photos: d.jobs.find((y) => y.id === x.id)?.photos })) };
 }
 
+// texts and emails to the customer about this RO (NotifyCard): the estimate with its approval link, "your car is ready"
+const notify = ref<NotifyInfo | null>(null);
+const loadNotify = async () => {
+  notify.value = await api<NotifyInfo>(`/api/service/ros/${id.value}/notify`, { dealershipId: dealershipId.value }).catch(() => null);
+};
+const RO_NOTICES = { ro_estimate_approval: 'Estimate to approve', vehicle_ready: 'Vehicle ready' };
+const notReady = computed(() => {
+  const r = detail.value;
+  if (!r) return {};
+  const waiting = r.jobs.some((j) => j.status === 'recommended' && j.payType === 'customer');
+  return {
+    ...(!(['estimate', 'open'].includes(r.ro.status) && waiting) && { ro_estimate_approval: 'Nothing is waiting for the customer to approve.' }),
+    ...(!['completed', 'invoiced'].includes(r.ro.status) && { vehicle_ready: 'The work isn\'t done yet.' }),
+    ...(dirty.value && { ro_estimate_approval: 'Save your changes first.' }),
+  };
+});
+
 async function load() {
   if (!dealershipId.value) return;
   loadError.value = '';
@@ -74,6 +92,7 @@ async function load() {
     ]);
     options.value = o;
     show(d);
+    if (d.customer) void loadNotify();
     if (d.canWrite) void loadVendors();
   } catch (err) {
     loadError.value = err instanceof ApiError && err.status === 404 ? 'This repair order was not found.' : "Couldn't load the repair order. Try again.";
@@ -215,6 +234,7 @@ async function step(action: string, payload: object = {}) {
   error.value = '';
   try {
     show(await api<RoDetail>(`/api/service/ros/${id.value}/${action}`, { dealershipId: dealershipId.value, body: payload }));
+    if (detail.value?.customer) void loadNotify(); // "work done" may have sent the vehicle-ready message
     return true;
   } catch (err) {
     fail(err);
@@ -491,6 +511,10 @@ const jobErr = (i: number, field: string) => errors.value[`jobs.${i}.${field}`];
             <DsButton :loading="busy === 'save'" :disabled="!dirty" @click="save">Save changes</DsButton>
             <span v-if="dirty" class="small fg-3">Unsaved changes. The steps above save them first.</span>
           </div>
+
+          <NotifyCard v-if="notify && detail.customer && !internal && canWrite" :info="notify" :send-url="`/api/service/ros/${id}/notify`"
+            :messages-url="`/api/service/ros/${id}/notify`" :notices="RO_NOTICES" :customer-id="detail.customer.id" :unavailable="notReady"
+            :errors="{ nothing_to_approve: 'Nothing is waiting for the customer to approve.', not_done: 'The work isn\'t done yet.' }" @sent="loadNotify" />
         </div>
 
         <div class="col-12 lg:col-4 vstack gap-4">
@@ -520,7 +544,8 @@ const jobErr = (i: number, field: string) => errors.value[`jobs.${i}.${field}`];
           </DsCard>
 
           <DsCard v-if="!internal && ro.authorizedAt" title="Customer approval">
-            <p class="mb-0">{{ formatMoney(ro.authorizedAmount) }} · {{ APPROVAL[ro.authorizationMethod ?? ''] ?? ro.authorizationMethod }}</p>
+            <p class="mb-0">{{ formatMoney(ro.authorizedAmount) }} · {{ ro.authorizationMethod === 'online' ? `Online, signed ${ro.authorizedBy}`
+              : APPROVAL[ro.authorizationMethod ?? ''] ?? ro.authorizationMethod }}</p>
             <p class="small fg-3 mb-0">{{ formatMoment(ro.authorizedAt) }}</p>
           </DsCard>
 

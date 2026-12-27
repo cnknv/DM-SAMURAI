@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { appointmentFromToken, appointmentToken, appointmentUrl, visitFromToken, visitToken } from './booking.js';
+import { appointmentFromToken, appointmentToken, appointmentUrl, estimateFromToken, estimateToken, visitFromToken, visitToken } from './booking.js';
 
 // a made-up test key (32 bytes of 7s), not a secret
 const env = { DS_MASTER_KEY: Buffer.alloc(32, 7).toString('base64'), PUBLIC_URL: 'https://shop.example/' };  // ggignore
@@ -21,6 +21,12 @@ describe('appointment links', () => {
     expect(visitFromToken(visitToken(id, env), env)).toBe(id);
     expect(appointmentFromToken(visitToken(id, env), env)).toBeNull();
     expect(visitFromToken(appointmentToken(id, env), env)).toBeNull();
+  });
+  it("an estimate link opens only the estimate", () => {
+    expect(estimateFromToken(estimateToken(id, env), env)).toBe(id);
+    expect(appointmentFromToken(estimateToken(id, env), env)).toBeNull();
+    expect(visitFromToken(estimateToken(id, env), env)).toBeNull();
+    expect(estimateFromToken(appointmentToken(id, env), env)).toBeNull();
   });
   it('builds the URL without a double slash', () => expect(appointmentUrl(id, env)).toMatch(/^https:\/\/shop\.example\/appointment\/[0-9a-f-]{36}\.[\w-]{22}$/));
 });

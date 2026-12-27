@@ -23,6 +23,7 @@ import SuppliersView from './views/service/SuppliersView.vue';
 import AppointmentsView from './views/service/AppointmentsView.vue';
 import AppointmentLinkView from './views/service/AppointmentLinkView.vue';
 import VisitLinkView from './views/customers/VisitLinkView.vue';
+import EstimateLinkView from './views/service/EstimateLinkView.vue';
 import BookView from './views/service/BookView.vue';
 import InventoryAddView from './views/inventory/InventoryAddView.vue';
 import InventoryListView from './views/inventory/InventoryListView.vue';
@@ -79,6 +80,7 @@ export const router = createRouter({
     { path: '/book/:dealershipId', name: 'book', component: BookView, meta: { public: true, title: 'Book service' } },
     { path: '/appointment/:token', name: 'appointment-link', component: AppointmentLinkView, meta: { public: true, title: 'Your appointment' } },
     { path: '/visit/:token', name: 'visit-link', component: VisitLinkView, meta: { public: true, title: 'Your visit' } },
+    { path: '/estimate/:token', name: 'estimate-link', component: EstimateLinkView, meta: { public: true, title: 'Your estimate' } },
     { path: '/forgot-password', name: 'forgot-password', component: ForgotPasswordView, meta: { public: true, title: 'Forgot password' } },
     { path: '/set-password', name: 'set-password', component: SetPasswordView, meta: { public: true, title: 'Set your password' } },
     { path: '/two-factor', name: 'two-factor', component: TwoFactorView, meta: { title: 'Two-factor sign-in' } },

@@ -10,25 +10,34 @@
 // Service-contract jobs are billed to the contract company as one claim per RO; the customer pays the deductible.
 // Customers pay by cash, credit card or an outside finance company; service never goes on a buy-here-pay-here loan.
 // Appointments: appointments.ts. Not yet: inspections, clock times.
+// Customer messages: the advisor can text/email the estimate; the customer approves or declines each job from the link
+// (/estimate/<token>, public), which opens the RO. "Your car is ready" goes out when it's completed, and invoicing a
+// customer RO books a maintenance reminder N months later (Integrations), replacing any earlier one for the car.
 import { money, toCents } from '@dmsamurai/shared/money';
 import { JOB_STATUSES, PAY_TYPES, roTotals, lineLabor, linePrice, type RoJob } from '@dmsamurai/shared/ro';
 import { VIN } from '@dmsamurai/shared/vin';
 import { formatPhone } from '@dmsamurai/shared/phone';
+import { estimateFromToken } from '@dmsamurai/shared/booking';
+import { autoChannels, NOTICE_CHANNELS, notifyRo, sentReport } from '@dmsamurai/shared/notify';
+import { settingsRow } from '@dmsamurai/shared/send';
+import { TemplateError } from '@dmsamurai/shared/comm';
 import type { DB } from '@dmsamurai/shared/db-types';
 import type { FastifyInstance } from 'fastify';
 import { sql, type Kysely } from 'kysely';
 import sharp from 'sharp';
 import type { PDFImage } from 'pdf-lib';
 import { z } from 'zod';
+import { recentMessages } from './comm.js';
 import { createCustomer, CustomerInput } from './customers.js';
 import { has, outbox, requireRole, today } from './deals.js';
 import { takeFromStock, vendorFor } from './parts.js';
+import { pool } from './db.js';
 import { kysely } from './kysely.js';
 import { embedLogo, letterhead, loadDealer, sendPdf, title } from './paperwork.js';
 import { Pdf, usd } from './pdf.js';
 import { toWebp } from './photos.js';
 import { files } from './storage.js';
-import { HttpError, inDealership, requireSession, type Staff } from './tenant.js';
+import { asRooftop, HttpError, inDealership, requireSession, type Staff } from './tenant.js';
 import { amount, badInput } from './validate.js';
 
 const WRITERS = ['owner', 'manager', 'service_advisor', 'office']; // write ROs, take payments
@@ -144,12 +153,21 @@ const notFound = (id: string) => {
   if (!UUID.safeParse(id).success) throw new HttpError(404, 'not_found');
 };
 
+/** the public estimate page reads the RO as someone with no role: no costs */
+const customerSide = (dealershipId: string): Staff => ({ appUserId: '', dealershipId, roles: [] });
+/** a job's customer price (labor + parts + sublet, before tax) */
+const jobPrice = (j: LoadedRo['jobs'][number]) => toCents([money(lineLabor(j)), ...j.parts.map((p) => money(linePrice(p))), ...j.sublets.map((x) => money(x.price))]
+  .reduce((a, b) => a.plus(b), money('0')));
+/** the total if the customer approves everything still waiting (recommended customer-pay work), with tax */
+const estimateTotal = (r: LoadedRo) => roTotals(r.jobs.map((j) => (j.status === 'recommended' && j.payType === 'customer' ? { ...j, status: 'approved' as const } : j)),
+  r.fees, r.ro.taxRate, r.claim?.deductible ?? '0');
+
 /** The whole RO as the RO screen shows it (camelCase: the jobs go back to the API as they came). */
 async function loadRo(k: Kysely<DB>, id: string, staff: Staff) {
   const { rows: [ro] } = await sql<{
     id: string; ro_number: string; ro_type: 'customer' | 'internal'; status: string; customer_id: string | null; inventory_unit_id: string | null;
     mileage_in: number | null; mileage_out: number | null; promised_local: string | null; opened_at: Date; completed_at: Date | null;
-    invoiced_at: Date | null; closed_at: Date | null; authorized_amount: string | null; authorization_method: string | null; authorized_at: Date | null;
+    invoiced_at: Date | null; closed_at: Date | null; authorized_amount: string | null; authorization_method: string | null; authorized_at: Date | null; authorized_by_name: string | null;
     tax_total: string | null; grand_total: string | null; vin: string; model_year: number; make: string; model: string; trim: string | null;
     stock_number: string | null; customer_name: string | null; customer_number: string | null; phone: string | null; email: string | null;
     tax_rate: string | null; advisor: string | null;
@@ -213,7 +231,7 @@ async function loadRo(k: Kysely<DB>, id: string, staff: Staff) {
     ro: {
       id: ro.id, roNumber: ro.ro_number, roType: ro.ro_type, status: ro.status, mileageIn: ro.mileage_in, mileageOut: ro.mileage_out,
       promisedAt: ro.promised_local, openedAt: ro.opened_at, completedAt: ro.completed_at, invoicedAt: ro.invoiced_at, closedAt: ro.closed_at,
-      authorizedAmount: ro.authorized_amount, authorizationMethod: ro.authorization_method, authorizedAt: ro.authorized_at, advisor: ro.advisor,
+      authorizedAmount: ro.authorized_amount, authorizationMethod: ro.authorization_method, authorizedAt: ro.authorized_at, authorizedBy: ro.authorized_by_name, advisor: ro.advisor,
       taxRate: ro.tax_rate ?? '0',
     },
     vehicle: { vin: ro.vin, modelYear: ro.model_year, make: ro.make, model: ro.model, trim: ro.trim, stockNumber: ro.stock_number, inventoryUnitId: ro.inventory_unit_id },
@@ -673,7 +691,18 @@ export function registerServiceRoutes(app: FastifyInstance) {
       if (ro.ro_type === 'customer' && money(cur.totals.total).gt(money(ro.authorized_amount ?? '0'))) throw new HttpError(409, 'over_approved');
       await k.updateTable('service.ro_job').set({ status: 'completed' }).where('repair_order_id', '=', ro.id).where('status', '=', 'approved').execute();
       await k.updateTable('service.repair_order').set({ status: 'completed', completed_at: sql`now()` }).where('id', '=', ro.id).execute();
-      return loadRo(k, ro.id, staff);
+      const done = await loadRo(k, ro.id, staff);
+      if (ro.ro_type === 'customer') {
+        const channels = autoChannels((await settingsRow(k, staff.dealershipId)).auto_notices, 'vehicle_ready');
+        await sql`SAVEPOINT notice`.execute(k);
+        try {
+          await notifyRo(k, staff.dealershipId, ro.id, 'vehicle_ready', { channels, sentBy: staff.appUserId, amount: done.balance });
+          await sql`RELEASE SAVEPOINT notice`.execute(k);
+        } catch {
+          await sql`ROLLBACK TO SAVEPOINT notice`.execute(k); // a template problem never undoes the work
+        }
+      }
+      return done;
     });
   });
 
@@ -759,9 +788,139 @@ export function registerServiceRoutes(app: FastifyInstance) {
           status: free ? 'closed' : 'invoiced', invoiced_at: sql`now()`, closed_at: free ? sql`now()` : null,
           labor_total: t.labor, parts_total: t.parts, sublet_total: t.sublet, fees_total: t.fees, tax_total: t.tax, grand_total: t.total,
         }).where('id', '=', ro.id).execute();
+        // the next service reminder: this visit replaces any earlier one for the car
+        const months = (await settingsRow(k, staff.dealershipId)).maintenance_reminder_months;
+        await k.updateTable('service.service_reminder').set({ status: 'dismissed' }).where('vehicle_id', '=', ro.vehicle_id)
+          .where('reminder_type', '=', 'maintenance_due').where('status', '=', 'pending').execute();
+        if (months > 0) {
+          await k.insertInto('service.service_reminder').values({
+            dealership_id: staff.dealershipId, customer_id: ro.customer_id!, vehicle_id: ro.vehicle_id, reminder_type: 'maintenance_due',
+            due_date: sql<string>`(${date}::date + make_interval(months => ${months}::int))::date`,
+          }).execute();
+        }
       }
       await outbox(k, staff.dealershipId, 'service.ro_invoiced', 'repair_order', ro.id, { roNumber: ro.ro_number, total: ro.ro_type === 'internal' ? t.shopTotal : t.total });
       return loadRo(k, ro.id, staff);
+    });
+  });
+
+  // "Texts and emails" card: messages about this RO, and who can be reached (GET); send one now (POST): the estimate
+  // with its approval link (work waiting for approval), or "your car is ready" (work done)
+  app.get<{ Params: { id: string } }>('/api/service/ros/:id/notify', (req) => {
+    notFound(req.params.id);
+    return inDealership(req, async (db, staff) => {
+      const k = kysely(db);
+      const ro = await k.selectFrom('service.repair_order').select(['id', 'customer_id']).where('id', '=', req.params.id).executeTakeFirst();
+      if (!ro) throw new HttpError(404, 'not_found');
+      const [messages, contacts, person, settings, rooftop] = await Promise.all([
+        recentMessages(k).where('related_type', '=', 'repair_order').where('related_id', '=', ro.id).execute(),
+        ro.customer_id ? k.selectFrom('master.customer_contact_point').select('channel').where('customer_id', '=', ro.customer_id)
+          .where('channel', 'in', ['mobile', 'email']).execute() : [],
+        ro.customer_id ? k.selectFrom('master.customer').select('do_not_contact').where('id', '=', ro.customer_id).executeTakeFirst() : undefined,
+        settingsRow(k, staff.dealershipId),
+        k.selectFrom('platform.dealership').select('phone').where('id', '=', staff.dealershipId).executeTakeFirstOrThrow(),
+      ]);
+      return {
+        messages, doNotContact: !!person?.do_not_contact, rooftopPhone: !!rooftop.phone,
+        reachable: { sms: contacts.some((c) => c.channel === 'mobile'), email: contacts.some((c) => c.channel === 'email') },
+        channelsOn: { sms: settings.sms_enabled, email: settings.email_enabled },
+      };
+    });
+  });
+
+  app.post<{ Params: { id: string } }>('/api/service/ros/:id/notify', async (req, reply) => {
+    notFound(req.params.id);
+    const parsed = z.object({
+      notice: z.enum(['ro_estimate_approval', 'vehicle_ready']), // the message purposes
+      channels: z.array(z.enum(NOTICE_CHANNELS as ['sms', 'email'])).min(1, 'pick text and/or email'),
+    }).safeParse(req.body);
+    if (!parsed.success) return badInput(reply, parsed.error);
+    return inDealership(req, async (db, staff) => {
+      requireRole(staff, WRITERS);
+      const k = kysely(db);
+      const ro = await lockRo(k, req.params.id);
+      if (ro.ro_type !== 'customer') throw new HttpError(409, 'wrong_status');
+      const cur = await loadRo(k, ro.id, staff);
+      const notice = parsed.data.notice === 'ro_estimate_approval' ? 'estimate' : 'vehicle_ready';
+      if (notice === 'estimate' && (!['estimate', 'open'].includes(ro.status) || !cur.jobs.some((j) => j.status === 'recommended' && j.payType === 'customer'))) {
+        throw new HttpError(409, 'nothing_to_approve');
+      }
+      if (notice === 'vehicle_ready' && !['completed', 'invoiced'].includes(ro.status)) throw new HttpError(409, 'not_done');
+      const channels = [...new Set(parsed.data.channels)];
+      try {
+        const sent = await notifyRo(k, staff.dealershipId, ro.id, notice, {
+          channels, sentBy: staff.appUserId, amount: notice === 'estimate' ? estimateTotal(cur).total : cur.balance,
+        });
+        return { sent: sentReport(channels, sent) };
+      } catch (err) {
+        if (err instanceof TemplateError) return reply.code(409).send({ error: 'template_incomplete', missing: /\{\{([\w.]+)\}\}/.exec(err.message)?.[1] ?? null });
+        throw err;
+      }
+    });
+  });
+
+  // ---- the customer's estimate page (public: the signed link is the key) ----
+  const estimateLink = async (token: string) => {
+    const id = estimateFromToken(token);
+    if (!id) throw new HttpError(404, 'not_found');
+    const { rows: [r] } = await pool.query<{ d: string | null }>('SELECT service.ro_dealership($1) AS d', [id]);
+    if (!r?.d) throw new HttpError(404, 'not_found');
+    return { id, dealershipId: r.d };
+  };
+  /** what the customer sees: no costs, no technician notes, only their own (customer-pay) work */
+  const estimateView = async (k: Kysely<DB>, id: string, dealershipId: string) => {
+    const r = await loadRo(k, id, customerSide(dealershipId));
+    const d = await k.selectFrom('platform.dealership').select(['name', 'phone']).where('id', '=', dealershipId).executeTakeFirstOrThrow();
+    const e = estimateTotal(r);
+    return {
+      dealership: { name: d.name, phone: d.phone },
+      roNumber: r.ro.roNumber, status: r.ro.status, vehicle: [r.vehicle.modelYear, r.vehicle.make, r.vehicle.model].join(' '),
+      customer: r.customer?.name ?? '', authorizedAt: r.ro.authorizedAt, authorizedBy: r.ro.authorizedBy,
+      jobs: r.jobs.filter((j) => j.payType === 'customer').map((j) => ({
+        id: j.id, lineCode: j.lineCode, status: j.status, complaint: j.complaint, price: jobPrice(j),
+      })),
+      approved: r.totals.total, total: e.total, taxNote: money(r.totals.tax).gt(0) || money(e.tax).gt(0),
+      canApprove: ['estimate', 'open'].includes(r.ro.status) && r.jobs.some((j) => j.status === 'recommended' && j.payType === 'customer'),
+    };
+  };
+
+  app.get<{ Params: { token: string } }>('/api/public/estimates/:token', async (req) => {
+    const { id, dealershipId } = await estimateLink(req.params.token);
+    return asRooftop(dealershipId, (db) => estimateView(kysely(db), id, dealershipId));
+  });
+
+  // The customer approves or declines each job waiting for approval, and types their name; the RO opens with what they approved
+  app.post<{ Params: { token: string } }>('/api/public/estimates/:token/approve', async (req, reply) => {
+    const { id, dealershipId } = await estimateLink(req.params.token);
+    const parsed = z.object({
+      approve: z.array(UUID).max(50), decline: z.array(UUID).max(50),
+      name: z.string().trim().min(2, 'type your name').max(100),
+    }).refine((v) => !v.approve.some((x) => v.decline.includes(x)), { path: ['decline'], message: 'a job can’t be both' }).safeParse(req.body);
+    if (!parsed.success) return badInput(reply, parsed.error);
+    const v = parsed.data;
+    return asRooftop(dealershipId, async (db) => {
+      const k = kysely(db);
+      const ro = await lockRo(k, id);
+      const waiting = (await k.selectFrom('service.ro_job').select('id').where('repair_order_id', '=', id)
+        .where('status', '=', 'recommended').where('pay_type', '=', 'customer').execute()).map((j) => j.id);
+      if (!['estimate', 'open'].includes(ro.status) || !waiting.length) throw new HttpError(409, 'cannot_change');
+      if ([...v.approve, ...v.decline].some((x) => !waiting.includes(x))) throw new HttpError(409, 'cannot_change');
+      if (v.approve.length + v.decline.length !== waiting.length) {
+        throw new HttpError(400, 'invalid_input', [{ path: 'approve', message: 'approve or decline each job' }]);
+      }
+      if (v.approve.length) await k.updateTable('service.ro_job').set({ status: 'approved' }).where('id', 'in', v.approve).execute();
+      if (v.decline.length) {
+        await k.updateTable('service.ro_job').set({ status: 'declined', declined_reason: 'Declined online' }).where('id', 'in', v.decline).execute();
+      }
+      const staff = customerSide(dealershipId);
+      const cur = await loadRo(k, id, staff);
+      if (cur.jobs.some((j) => j.status === 'approved' || j.status === 'completed')) {
+        await k.updateTable('service.repair_order').set({
+          status: 'open', authorized_amount: cur.totals.total, authorization_method: 'online', authorized_by_name: v.name, authorized_at: sql`now()`,
+        }).where('id', '=', id).execute();
+      }
+      await outbox(k, dealershipId, 'service.estimate_answered', 'repair_order', id, { approved: v.approve.length, declined: v.decline.length });
+      return estimateView(k, id, dealershipId);
     });
   });
 

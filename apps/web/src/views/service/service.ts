@@ -39,7 +39,7 @@ export interface RoDetail {
   ro: {
     id: string; roNumber: string; roType: 'customer' | 'internal'; status: string; mileageIn: number | null; mileageOut: number | null;
     promisedAt: string | null; openedAt: string; completedAt: string | null; invoicedAt: string | null; closedAt: string | null;
-    authorizedAmount: string | null; authorizationMethod: string | null; authorizedAt: string | null; advisor: string | null; taxRate: string;
+    authorizedAmount: string | null; authorizationMethod: string | null; authorizedAt: string | null; authorizedBy: string | null; advisor: string | null; taxRate: string;
   };
   vehicle: { vin: string; modelYear: number; make: string; model: string; trim: string | null; stockNumber: string | null; inventoryUnitId: string | null };
   customer: { id: string; name: string | null; customerNumber: string; phone: string | null; email: string | null } | null;

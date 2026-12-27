@@ -4,7 +4,8 @@
 // payment comes in; a payment pays fees, then interest, then principal (packages/shared/loan.ts). Every change to what
 // the customer owes is one append-only bhph.loan_ledger row (rule 5) plus a balanced accounting entry (rule 6), in the
 // same transaction. Late fees and days past due come from the worker's daily run (bhph.assess_loans).
-// Collections: call notes and promises to pay on a loan, and returning a payment that bounced (NSF).
+// Collections: call notes and promises to pay on a loan, and returning a payment that bounced (NSF). The work list
+// (?status=follow_up), collectors, deferrals, repossessions and charge-offs: collections.ts.
 // Notices to the borrower (receipt after a payment, "send now"), their consent to texts, and the messages sent: shared/notify.ts.
 import { daysBetween } from '@dmsamurai/shared/dates';
 import { interestFor, splitPayment } from '@dmsamurai/shared/loan';
@@ -16,23 +17,29 @@ import type { DB } from '@dmsamurai/shared/db-types';
 import type { FastifyInstance } from 'fastify';
 import { sql, type Kysely } from 'kysely';
 import { z } from 'zod';
+import { collectionsInfo } from './collections.js';
 import { has, outbox, requireRole, today } from './deals.js';
 import { recentMessages } from './comm.js';
 import { kysely } from './kysely.js';
 import { HttpError, inDealership } from './tenant.js';
 import { amount, badInput, calendarDate } from './validate.js';
 
-const VIEWERS = ['owner', 'manager', 'office', 'f_and_i', 'collections'];
-const TAKERS = ['owner', 'manager', 'office', 'f_and_i', 'collections']; // take payments
+export const VIEWERS = ['owner', 'manager', 'office', 'f_and_i', 'collections'];
+export const TAKERS = ['owner', 'manager', 'office', 'f_and_i', 'collections']; // take payments
+/** still owes and can pay: active, or repossessed (redeeming the car, or paying what's left after it's sold) */
+const PAYABLE = ['active', 'repossessed'];
 const UUID = z.guid();
 const loanMessages = (k: Kysely<DB>, loanId: string) =>
   recentMessages(k).where('related_type', '=', 'loan_account').where('related_id', '=', loanId).execute();
 export const PAYMENT_METHODS = ['cash', 'check', 'money_order', 'debit_card', 'credit_card', 'ach', 'cash_app_or_p2p', 'payment_kiosk'] as const;
 
 const ListQuery = z.object({
-  status: z.enum(['active', 'past_due', 'paid_off', 'closed', 'all']).default('active'),
+  status: z.enum(['active', 'past_due', 'follow_up', 'repossessed', 'charged_off', 'paid_off', 'closed', 'all']).default('active'),
   q: z.string().trim().max(100).optional(),
+  mine: z.enum(['1']).optional(), // only the loans assigned to me
 });
+/** past due and not called in this long: on the work list */
+const NO_CONTACT_DAYS = 3;
 
 export const ACTIVITY_TYPES = ['call_out', 'call_in', 'sms', 'email', 'letter', 'visit', 'reference_call', 'note'] as const;
 const ActivityInput = z.object({
@@ -56,13 +63,46 @@ const PaymentInput = z.object({
 });
 
 /** what it takes to pay the loan off on `date`: interest since the last payment, plus what is already owed */
-function payoffOn(l: { principal_balance: string; interest_due: string; fees_due: string; apr: string; interest_accrued_through: string | null; contract_date: string }, date: string) {
+export function payoffOn(l: { principal_balance: string; interest_due: string; fees_due: string; apr: string; interest_accrued_through: string | null; contract_date: string }, date: string) {
   const accrued = interestFor(l.principal_balance, l.apr, daysBetween(l.interest_accrued_through ?? l.contract_date, date));
   const interest = toCents(money(l.interest_due).plus(money(accrued)));
   return {
     date, accrued, principal: l.principal_balance, interest, fees: l.fees_due,
     total: toCents(money(l.principal_balance).plus(money(interest)).plus(money(l.fees_due))),
   };
+}
+
+type LoanRow = { id: string; dealership_id: string; account_number: string; principal_balance: string; interest_due: string; fees_due: string;
+  apr: string; interest_accrued_through: string | null; contract_date: string };
+/** Bring interest up to `date`: a ledger row and its entry (accrued interest receivable / interest income). Returns
+ *  the payoff on that day. The caller sets interest_accrued_through. */
+export async function accrueInterest(k: Kysely<DB>, loan: LoanRow, date: string, userId: string | null) {
+  const payoff = payoffOn(loan, date);
+  if (money(payoff.accrued).gt(0)) {
+    const since = loan.interest_accrued_through ?? loan.contract_date;
+    await k.insertInto('bhph.loan_ledger').values({
+      loan_account_id: loan.id, txn_type: 'interest_accrual', effective_date: date, interest_delta: payoff.accrued,
+      principal_balance_after: loan.principal_balance, interest_due_after: payoff.interest, fees_due_after: loan.fees_due,
+      memo: `Interest ${since} to ${date}`, created_by: userId,
+    }).execute();
+    const { id: entryId } = await k.insertInto('platform.accounting_entry').values({
+      dealership_id: loan.dealership_id, journal_code: 'BHPH', accounting_date: date, source_type: 'loan_account', source_id: loan.id,
+      description: `Interest, loan ${loan.account_number}, ${since} to ${date}`,
+    }).returning('id').executeTakeFirstOrThrow();
+    await k.insertInto('platform.accounting_line').values([
+      { entry_id: entryId, posting_code: 'BHPH_INTEREST_RECV', control_number: loan.account_number, debit: payoff.accrued, credit: '0' },
+      { entry_id: entryId, posting_code: 'BHPH_INTEREST_INCOME', control_number: loan.account_number, debit: '0', credit: payoff.accrued },
+    ]).execute();
+  }
+  return payoff;
+}
+
+/** the oldest unpaid installment, and days past due from it */
+export async function nextDue(k: Kysely<DB>, loanId: string, todayDate: string) {
+  const next = await k.selectFrom('bhph.payment_schedule').select((e) => e.fn.min('due_date').as('due'))
+    .where('loan_account_id', '=', loanId).where('status', 'in', ['scheduled', 'partial', 'late']).executeTakeFirst();
+  const due = (next?.due as string | null | undefined) ?? null;
+  return { next_due_date: due, days_past_due: due && due < todayDate ? daysBetween(due, todayDate) : 0 };
 }
 
 async function loadLoan(k: Kysely<DB>, id: string) {
@@ -83,13 +123,26 @@ export function registerLoanRoutes(app: FastifyInstance) {
   app.get('/api/loans', async (req, reply) => {
     const parsed = ListQuery.safeParse(req.query);
     if (!parsed.success) return badInput(reply, parsed.error);
-    const { status, q } = parsed.data;
+    const { status, q, mine } = parsed.data;
     return inDealership(req, async (db, staff) => {
       requireRole(staff, VIEWERS);
-      let query = kysely(db).selectFrom('bhph.loan_account as l')
+      const k = kysely(db);
+      const todayDate = await today(k, staff.dealershipId);
+      // why it's on the work list today: a promise due, a broken promise not followed up, or past due and not called lately
+      const followUp = sql<string | null>`CASE
+        WHEN l.status <> 'active' THEN NULL
+        WHEN EXISTS (SELECT 1 FROM bhph.promise_to_pay p WHERE p.loan_account_id = l.id AND p.status IN ('open', 'partially_kept') AND p.promised_date <= ${todayDate}::date) THEN 'promise_due'
+        WHEN EXISTS (SELECT 1 FROM bhph.promise_to_pay p WHERE p.loan_account_id = l.id AND p.status = 'broken'
+               AND NOT EXISTS (SELECT 1 FROM bhph.collection_activity a WHERE a.loan_account_id = l.id AND a.occurred_at::date > p.promised_date)) THEN 'promise_broken'
+        WHEN l.days_past_due > 0 AND NOT EXISTS (SELECT 1 FROM bhph.collection_activity a WHERE a.loan_account_id = l.id
+               AND a.occurred_at > now() - make_interval(days => ${NO_CONTACT_DAYS})) THEN 'no_contact'
+      END`;
+      let query = k.selectFrom('bhph.loan_account as l')
         .innerJoin('master.v_customer_list as c', 'c.id', 'l.borrower_id')
         .innerJoin('master.vehicle as v', 'v.id', 'l.vehicle_id')
-        .select(['l.id', 'l.account_number', 'l.status', 'l.payment_amount', 'l.payment_frequency', 'l.next_due_date', 'l.days_past_due',
+        .leftJoin('platform.app_user as cu', 'cu.id', 'l.collector_id')
+        .select([followUp.as('follow_up'), 'l.collector_id', sql<string | null>`nullif(concat_ws(' ', cu.first_name, cu.last_name), '')`.as('collector'),
+          'l.id', 'l.account_number', 'l.status', 'l.payment_amount', 'l.payment_frequency', 'l.next_due_date', 'l.days_past_due',
           'l.principal_balance', 'l.fees_due', 'l.last_payment_at', 'c.display_name as borrower_name', 'c.phone as borrower_phone', 'v.model_year', 'v.make', 'v.model',
           // what it takes to be current: unpaid late installments plus fees
           sql<string>`l.fees_due + (SELECT coalesce(sum(s.amount_due - s.amount_paid), 0) FROM bhph.payment_schedule s WHERE s.loan_account_id = l.id AND s.status = 'late')`.as('past_due_amount'),
@@ -97,7 +150,9 @@ export function registerLoanRoutes(app: FastifyInstance) {
           sql<{ amount: string; date: string; status: string } | null>`(SELECT json_build_object('amount', p.promised_amount::text, 'date', p.promised_date, 'status', p.status)
             FROM bhph.promise_to_pay p WHERE p.loan_account_id = l.id ORDER BY p.promised_date DESC LIMIT 1)`.as('promise')]);
       if (status === 'past_due') query = query.where('l.status', '=', 'active').where('l.days_past_due', '>', 0);
+      else if (status === 'follow_up') query = query.where(sql<boolean>`${followUp} IS NOT NULL`);
       else if (status !== 'all') query = query.where('l.status', '=', status);
+      if (mine) query = query.where('l.collector_id', '=', staff.appUserId);
       if (q) {
         const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
         query = query.where((w) => w.or([w('c.display_name', 'ilike', like), w('l.account_number', 'ilike', like), w('v.vin', 'ilike', like)]));
@@ -146,6 +201,7 @@ export function registerLoanRoutes(app: FastifyInstance) {
         settingsRow(k, staff.dealershipId),
         k.selectFrom('platform.dealership').select('phone').where('id', '=', staff.dealershipId).executeTakeFirstOrThrow(),
       ]);
+      const collections = await collectionsInfo(k, loan.id, staff);
       return {
         loan, schedule, payments, ledger, activities, messages,
         // texts about the account: yes / no / never asked (null). Reminders and past-due texts need a yes.
@@ -154,9 +210,10 @@ export function registerLoanRoutes(app: FastifyInstance) {
         doNotContact: borrower.do_not_contact,
         rooftopPhone: !!rooftop.phone, // every loan text and email gives it: without it none can be written
         channelsOn: { sms: settings.sms_enabled, email: settings.email_enabled }, // texting / email set up for the rooftop
-        payoff: loan.status === 'active' ? payoffOn(loan, date) : null,
-        canTakePayment: has(staff, TAKERS) && loan.status === 'active',
+        payoff: PAYABLE.includes(loan.status) ? payoffOn(loan, date) : null,
+        canTakePayment: has(staff, TAKERS) && PAYABLE.includes(loan.status),
         canCollect: has(staff, TAKERS), // log calls, return a bounced payment
+        ...collections, // collector, deferrals, repossession (collections.ts)
       };
     });
   });
@@ -172,7 +229,7 @@ export function registerLoanRoutes(app: FastifyInstance) {
       const k = kysely(db);
       const locked = await k.selectFrom('bhph.loan_account').selectAll().where('id', '=', req.params.id).forUpdate().executeTakeFirst();
       if (!locked) throw new HttpError(404, 'not_found');
-      if (locked.status !== 'active') throw new HttpError(409, 'loan_not_active');
+      if (!PAYABLE.includes(locked.status)) throw new HttpError(409, 'loan_not_active');
       const todayDate = await today(k, staff.dealershipId);
       const eff = input.effectiveDate ?? todayDate;
       const since = locked.interest_accrued_through ?? locked.contract_date;
@@ -191,21 +248,7 @@ export function registerLoanRoutes(app: FastifyInstance) {
       const acct = locked.account_number;
 
       // 1. interest since the last payment
-      if (money(payoff.accrued).gt(0)) {
-        await k.insertInto('bhph.loan_ledger').values({
-          loan_account_id: locked.id, txn_type: 'interest_accrual', effective_date: eff, interest_delta: payoff.accrued,
-          principal_balance_after: locked.principal_balance, interest_due_after: payoff.interest, fees_due_after: locked.fees_due,
-          memo: `Interest ${since} to ${eff}`, created_by: staff.appUserId,
-        }).execute();
-        const { id: entryId } = await k.insertInto('platform.accounting_entry').values({
-          dealership_id: staff.dealershipId, journal_code: 'BHPH', accounting_date: eff, source_type: 'loan_account', source_id: locked.id,
-          description: `Interest, loan ${acct}, ${since} to ${eff}`,
-        }).returning('id').executeTakeFirstOrThrow();
-        await k.insertInto('platform.accounting_line').values([
-          { entry_id: entryId, posting_code: 'BHPH_INTEREST_RECV', control_number: acct, debit: payoff.accrued, credit: '0' },
-          { entry_id: entryId, posting_code: 'BHPH_INTEREST_INCOME', control_number: acct, debit: '0', credit: payoff.accrued },
-        ]).execute();
-      }
+      await accrueInterest(k, locked, eff, staff.appUserId);
 
       // 2. the payment
       const { rows: [n] } = await sql<{ n: string }>`SELECT platform.next_document_number('receipt')::text AS n`.execute(k);
@@ -252,14 +295,15 @@ export function registerLoanRoutes(app: FastifyInstance) {
           amount_paid: toCents(money(s.amount_paid).plus(take)), status: full ? 'paid' : s.due_date < todayDate ? 'late' : 'partial', paid_at: full ? eff : null,
         }).where('loan_account_id', '=', locked.id).where('installment_no', '=', s.installment_no).execute();
       }
-      const next = await k.selectFrom('bhph.payment_schedule').select((e) => e.fn.min('due_date').as('due'))
-        .where('loan_account_id', '=', locked.id).where('status', 'in', ['scheduled', 'partial', 'late']).executeTakeFirst();
-      const nextDue = (next?.due as string | null | undefined) ?? null;
       await k.updateTable('bhph.loan_account').set({
-        interest_accrued_through: eff, next_due_date: nextDue,
-        days_past_due: nextDue && nextDue < todayDate ? daysBetween(nextDue, todayDate) : 0,
+        interest_accrued_through: eff, ...await nextDue(k, locked.id, todayDate),
         ...(paidOff ? { status: 'paid_off', closed_at: eff } : {}),
       }).where('id', '=', locked.id).execute();
+      // paid in full while the car was held after a repossession: they redeemed it
+      if (paidOff) {
+        await k.updateTable('bhph.repossession').set({ status: 'redeemed', redeemed_at: eff })
+          .where('loan_account_id', '=', locked.id).where('status', 'in', ['ordered', 'recovered']).execute();
+      }
 
       await settlePromises(k, locked.id, todayDate);
       await outbox(k, staff.dealershipId, 'loan.payment_received', 'loan_account', locked.id,
@@ -375,7 +419,7 @@ export function registerLoanRoutes(app: FastifyInstance) {
       const k = kysely(db);
       const loan = await k.selectFrom('bhph.loan_account').selectAll().where('id', '=', req.params.id).forUpdate().executeTakeFirst();
       if (!loan) throw new HttpError(404, 'not_found');
-      if (loan.status !== 'active' && loan.status !== 'paid_off') throw new HttpError(409, 'loan_not_active');
+      if (![...PAYABLE, 'paid_off'].includes(loan.status)) throw new HttpError(409, 'loan_not_active');
       const p = await k.selectFrom('bhph.loan_payment').selectAll().where('id', '=', req.params.paymentId).where('loan_account_id', '=', loan.id).executeTakeFirst();
       if (!p) throw new HttpError(404, 'not_found');
       if (p.reversed_at) throw new HttpError(409, 'already_reversed');
@@ -455,12 +499,13 @@ export function registerLoanRoutes(app: FastifyInstance) {
           status: full ? 'paid' : s.due_date < todayDate ? 'late' : left.gt(0) ? 'partial' : 'scheduled',
         }).where('loan_account_id', '=', loan.id).where('installment_no', '=', s.installment_no).execute();
       }
-      const next = await k.selectFrom('bhph.payment_schedule').select((e) => e.fn.min('due_date').as('due'))
-        .where('loan_account_id', '=', loan.id).where('status', 'in', ['scheduled', 'partial', 'late']).executeTakeFirst();
-      const nextDue = (next?.due as string | null | undefined) ?? null;
+      // back to owing: repossessed if the car was taken back (a redemption that bounced puts the car back on hold)
+      const redeemed = await k.updateTable('bhph.repossession').set({ status: 'recovered', redeemed_at: null })
+        .where('loan_account_id', '=', loan.id).where('status', '=', 'redeemed').returning('id').execute();
+      const repo = redeemed.length || await k.selectFrom('bhph.repossession').select('id').where('loan_account_id', '=', loan.id)
+        .where('status', 'in', ['recovered', 'closed']).executeTakeFirst();
       await k.updateTable('bhph.loan_account').set({
-        status: 'active', closed_at: null, next_due_date: nextDue,
-        days_past_due: nextDue && nextDue < todayDate ? daysBetween(nextDue, todayDate) : 0,
+        status: loan.status === 'repossessed' || repo ? 'repossessed' : 'active', closed_at: null, ...await nextDue(k, loan.id, todayDate),
       }).where('id', '=', loan.id).execute();
 
       await settlePromises(k, loan.id, todayDate, p.id);

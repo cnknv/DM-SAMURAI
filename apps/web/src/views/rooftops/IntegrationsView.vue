@@ -38,7 +38,7 @@ interface Data {
     enabled: boolean; twilio: ({ accountSid: string; messagingServiceSid: string | null; tokenHint: string } & Status) | null;
     serverDefault: boolean; senders: Sender[]; defaultSenderId: string | null;
   };
-  notifications: { auto: string[]; reminderDays: number; visitReminderHours: number; pastDueDays: number[]; quietStart: string; quietEnd: string; rooftopPhone: boolean;
+  notifications: { auto: string[]; reminderDays: number; visitReminderHours: number; maintenanceMonths: number; pastDueDays: number[]; quietStart: string; quietEnd: string; rooftopPhone: boolean;
     channelsOn: { sms: boolean; email: boolean } };
 }
 interface TestResult { ok: boolean; error: string | null; warnings: string[]; usingServerDefault: boolean; accountName: string | null }
@@ -56,7 +56,7 @@ async function load() {
     fillEmail();
     fillSms();
     Object.assign(notif, { ...data.value.notifications, reminderDays: String(data.value.notifications.reminderDays),
-      visitReminderHours: String(data.value.notifications.visitReminderHours), error: '', saved: false });
+      visitReminderHours: String(data.value.notifications.visitReminderHours), maintenanceMonths: String(data.value.notifications.maintenanceMonths), error: '', saved: false });
   } catch (err) {
     loadError.value = err instanceof ApiError && err.code === 'two_factor_required'
       ? 'Turn on two-factor sign-in first (account menu → Two-factor sign-in).' : "Couldn't load the integrations.";
@@ -71,11 +71,14 @@ const NOTICE_ROWS = [
   { key: 'payment_receipt', label: 'Payment receipt', when: 'Right after a payment is taken' },
   { key: 'payment_reminder', label: 'Payment reminder', when: '' },
   { key: 'past_due_notice', label: 'Past-due notice', when: '' },
-  { key: 'appointment_confirmation', label: 'Visit confirmation', when: 'When a showroom visit is scheduled or moved' },
-  { key: 'appointment_reminder', label: 'Visit reminder', when: '' },
+  { key: 'appointment_confirmation', label: 'Appointment confirmation', when: 'When a showroom visit or service appointment is booked or moved' },
+  { key: 'appointment_reminder', label: 'Appointment reminder', when: '' },
+  { key: 'vehicle_ready', label: 'Vehicle ready', when: 'When a repair order is marked done' },
+  { key: 'maintenance_reminder', label: 'Maintenance reminder', when: '' },
 ];
+const MAINT_MONTHS = { 3: '3 months after a visit', 4: '4 months after a visit', 6: '6 months after a visit', 9: '9 months after a visit', 12: '12 months after a visit' };
 const noticeCols = [{ key: 'label', label: 'Notification' }, { key: 'when', label: 'When' }, { key: 'sms', label: 'Text' }, { key: 'email', label: 'Email' }];
-const notif = reactive({ auto: [] as string[], reminderDays: '2', visitReminderHours: '24', pastDueDays: [] as number[], quietStart: '', quietEnd: '', busy: false, error: '', saved: false });
+const notif = reactive({ auto: [] as string[], reminderDays: '2', visitReminderHours: '24', maintenanceMonths: '6', pastDueDays: [] as number[], quietStart: '', quietEnd: '', busy: false, error: '', saved: false });
 const autoOn = (notice: string, channel: string) => notif.auto.includes(`${notice}.${channel}`);
 const setAuto = (notice: string, channel: string, on: boolean) => {
   const k = `${notice}.${channel}`;
@@ -90,7 +93,7 @@ async function saveNotifications() {
   notif.busy = true;
   try {
     await api('/api/admin/integrations/notifications', { dealershipId: dealershipId.value,
-      body: { auto: notif.auto, reminderDays: Number(notif.reminderDays), visitReminderHours: Number(notif.visitReminderHours), pastDueDays: notif.pastDueDays } });
+      body: { auto: notif.auto, reminderDays: Number(notif.reminderDays), visitReminderHours: Number(notif.visitReminderHours), maintenanceMonths: Number(notif.maintenanceMonths), pastDueDays: notif.pastDueDays } });
     notif.saved = true;
   } catch {
     notif.error = "Couldn't save. Try again.";
@@ -463,6 +466,9 @@ watch(dealershipId, () => { email.result = null; sms.result = null; sender.open 
               <div v-else-if="row.key === 'appointment_reminder'" style="max-width: 200px">
                 <DsSelect v-model="notif.visitReminderHours" label="Before the visit" :options="VISIT_HOURS" />
               </div>
+              <div v-else-if="row.key === 'maintenance_reminder'" style="max-width: 220px">
+                <DsSelect v-model="notif.maintenanceMonths" label="When" :options="MAINT_MONTHS" />
+              </div>
               <fieldset v-else-if="row.key === 'past_due_notice'">
                 <legend class="small fg-3">On these days past due</legend>
                 <div class="d-flex flex-wrap gap-3">
@@ -480,8 +486,8 @@ watch(dealershipId, () => { email.result = null; sms.result = null; sender.open 
             </template>
           </DsTable>
           <p class="small fg-3 mb-0">
-            Staff invites and password resets always go by email. Service messages (service appointment reminders, estimate approval,
-            vehicle ready) will be added here with the Service module.
+            Staff invites and password resets always go by email. Appointment reminders cover showroom visits and service appointments.
+            Estimates go out when an advisor sends them from the repair order.
           </p>
           <DsAlert v-if="notif.error" class="mb-0">{{ notif.error }}</DsAlert>
           <DsAlert v-if="notif.saved" theme="success" class="mb-0">Saved.</DsAlert>
