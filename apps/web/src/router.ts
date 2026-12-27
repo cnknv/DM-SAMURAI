@@ -37,6 +37,8 @@ import SetPasswordView from './views/SetPasswordView.vue';
 import SetupView from './views/SetupView.vue';
 import SignInView from './views/SignInView.vue';
 import TwoFactorView from './views/TwoFactorView.vue';
+import ReportsView from './views/reports/ReportsView.vue';
+import AccountingView from './views/reports/AccountingView.vue';
 
 declare module 'vue-router' {
   interface RouteMeta { public?: boolean; title?: string; ownersOnly?: boolean; adminsOnly?: boolean; dept?: 'sales' | 'service' }
@@ -72,6 +74,8 @@ export const router = createRouter({
     { path: '/service/suppliers', name: 'service-suppliers', component: SuppliersView, meta: { dept: 'service', title: 'Suppliers' } },
     { path: '/service/new', name: 'service-add', component: NewRoView, meta: { dept: 'service', title: 'New repair order' } },
     { path: '/service/:id', name: 'service-ro', component: RepairOrderView, meta: { dept: 'service', title: 'Repair order' } },
+    { path: '/reports', name: 'reports', component: ReportsView, meta: { title: 'Reports' } },
+    { path: '/accounting', name: 'accounting', component: AccountingView, meta: { title: 'Accounting export' } },
     { path: '/rooftop', name: 'rooftop', component: RooftopView, meta: { title: 'Rooftop', adminsOnly: true } },
     { path: '/rooftop/integrations', name: 'rooftop-integrations', component: IntegrationsView, meta: { title: 'Integrations', ownersOnly: true } },
     { path: '/rooftop/paperwork', name: 'rooftop-paperwork', component: PaperworkView, meta: { dept: 'sales', title: 'Paperwork', adminsOnly: true } },

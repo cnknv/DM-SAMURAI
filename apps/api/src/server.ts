@@ -13,6 +13,8 @@ import { registerCollectionRoutes } from './collections.js';
 import { registerLoanRoutes } from './loans.js';
 import { registerInventoryRoutes } from './inventory.js';
 import { registerPaperworkRoutes } from './paperwork.js';
+import { registerAccountingRoutes } from './accounting.js';
+import { registerReportRoutes } from './reports.js';
 import { registerPhotoRoutes } from './photos.js';
 import { auth } from './auth.js';
 import { pool } from './db.js';
@@ -102,6 +104,8 @@ registerServiceRoutes(app);
 registerAppointmentRoutes(app);
 registerPartRoutes(app);
 registerPaperworkRoutes(app);
+registerAccountingRoutes(app);
+registerReportRoutes(app);
 await registerPhotoRoutes(app);
 
 // Who am I, and which rooftops can I pick? (before a rooftop is selected)

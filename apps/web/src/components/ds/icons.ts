@@ -34,6 +34,8 @@ import service from 'bootstrap-icons/icons/wrench-adjustable.svg?raw';
 import parts from 'bootstrap-icons/icons/box-seam.svg?raw';
 import suppliers from 'bootstrap-icons/icons/truck.svg?raw';
 import appointments from 'bootstrap-icons/icons/calendar-event.svg?raw';
+import reports from 'bootstrap-icons/icons/bar-chart-line.svg?raw';
+import accounting from 'bootstrap-icons/icons/journal-text.svg?raw';
 
 export const ICONS = {
   home: home,
@@ -64,6 +66,8 @@ export const ICONS = {
   loans: loans,
   copy: copy,
   download: download,
+  reports: reports,
+  accounting: accounting,
   facebook: facebook,
   service: service,
   parts: parts,

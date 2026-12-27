@@ -574,6 +574,7 @@ export interface PlatformAccountingEntry {
   description: string | null;
   id: Generated<string>;
   journal_code: string;
+  entry_no: Generated<Int8>;
   reverses_entry_id: string | null;
   source_id: string;
   source_type: string;

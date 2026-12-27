@@ -171,4 +171,19 @@ post $CJ '{"reason":"stop payment"}' /api/loans/$L/payments/$P3/reverse; check "
 check "schedule open again" "$(q "SELECT count(*) > 70 FROM bhph.payment_schedule WHERE loan_account_id = '$L' AND status <> 'paid'")" "t"
 check "ledger still replays" "$(q "SELECT sum(principal_delta)||' '||sum(interest_delta)||' '||sum(fees_delta) FROM bhph.loan_ledger WHERE loan_account_id = '$L'")" "$(q "SELECT principal_balance||' '||interest_due||' '||fees_due FROM bhph.loan_account WHERE id = '$L'")"
 
+# --- reports: the loan and sales reports add up to the ledger and the deals ---
+RANGE='from=2000-01-01&to=2100-12-31'
+get $CJ "/api/reports/loans?$RANGE"
+check "collected = the ledger's payments less returns" "$(grep -o '"collected":{[^}]*}' <<<"$R" | grep -o '"[a-z]*":"[0-9.-]*"' | cut -d'"' -f4 | paste -sd' ' -)" \
+  "$(q "SELECT (-sum(principal_delta))||' '||(-sum(interest_delta))||' '||(-sum(fees_delta)) FROM bhph.loan_ledger g JOIN bhph.loan_account l ON l.id = g.loan_account_id WHERE l.dealership_id = '$D' AND txn_type IN ('payment', 'payment_reversal')")"
+check "portfolio = active loans" "$(grep -o '"portfolio":{"active":[0-9]*,"principal":"[0-9.]*"' <<<"$R" | grep -o '[0-9.]*' | paste -sd' ' -)" \
+  "$(q "SELECT count(*)||' '||coalesce(sum(principal_balance), 0) FROM bhph.loan_account WHERE dealership_id = '$D' AND status = 'active'")"
+get $CJ "/api/reports/sales?$RANGE"
+check "sales report lists every finalized deal" "$(grep -o '"deals":[0-9]*' <<<"$R" | head -1)" "\"deals\":$(q "SELECT count(*) FROM sales.deal WHERE dealership_id = '$D' AND status = 'finalized'")"
+get $CJ2 "/api/reports/loans?$RANGE"; check "sales can't open reports" "$(code)" "[403]"
+get $CJ "/api/reports/loans?from=2026-02-01&to=2026-01-01"; check "a backwards range is refused" "$(code)" "[400]"
+get $CJ /api/reports/home
+check "home: payments this month = the ledger's" "$(grep -o '"collected":{"now":"[0-9.-]*"' <<<"$R" | cut -d'"' -f6)" \
+  "$(q "SELECT coalesce(-sum(principal_delta + interest_delta + fees_delta), 0) FROM bhph.loan_ledger g JOIN bhph.loan_account l ON l.id = g.loan_account_id WHERE l.dealership_id = '$D' AND txn_type IN ('payment', 'payment_reversal') AND effective_date >= date_trunc('month', (now() AT TIME ZONE (SELECT timezone FROM platform.dealership WHERE id = '$D'))::date)")"
+
 echo; [ $fails = 0 ] && echo "all checks passed" || { echo "$fails failed"; exit 1; }
