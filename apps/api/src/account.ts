@@ -4,7 +4,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { pool } from './db.js';
-import { HttpError, requireSession } from './tenant.js';
+import { HttpError, isDemoAccount, requireSession } from './tenant.js';
 import { badInput } from './validate.js';
 
 const ProfileInput = z.object({
@@ -24,6 +24,7 @@ export function registerAccountRoutes(app: FastifyInstance) {
 
   app.post('/api/me/profile', async (req, reply) => {
     const session = await requireSession(req);
+    if (isDemoAccount(session.user.email)) throw new HttpError(403, 'demo_account');
     const parsed = ProfileInput.safeParse(req.body);
     if (!parsed.success) {
       return badInput(reply, parsed.error);

@@ -2,6 +2,9 @@
 // Server-side recovery, for whoever runs the server (no sign-in needed: shell access to the container is the proof).
 //   docker compose exec -w /app/api app node dist/cli.js reset-owner-password [email]
 // Prints a one-time "choose a new password" link (1 hour) for an owner. With several owners, name the email.
+//   docker compose exec -w /app/api app node dist/cli.js create-demo-user [dealership-id]
+// Public demo servers only: makes (or refreshes) the shared login DS_DEMO_EMAIL / DS_DEMO_PASSWORD as a dealer
+// admin at that rooftop (default: the first one). Admins see everything but Integrations and adding rooftops.
 // Connects with MIGRATION_DATABASE_URL (the database owner), because there is no rooftop to set for RLS.
 import { createHash, randomBytes } from 'node:crypto';
 import pg from 'pg';
@@ -44,6 +47,49 @@ async function resetOwnerPassword(email: string | undefined) {
   }
 }
 
+async function createDemoUser(dealershipId: string | undefined) {
+  const email = process.env.DS_DEMO_EMAIL?.trim().toLowerCase() || fail('DS_DEMO_EMAIL is not set');
+  const password = process.env.DS_DEMO_PASSWORD ?? fail('DS_DEMO_PASSWORD is not set');
+  const { auth, MIN_PASSWORD_LENGTH } = await import('./auth.js');
+  if (password.length < MIN_PASSWORD_LENGTH) fail(`DS_DEMO_PASSWORD needs at least ${MIN_PASSWORD_LENGTH} characters`);
+  const url = process.env.MIGRATION_DATABASE_URL ?? fail('MIGRATION_DATABASE_URL is not set');
+  const db = new pg.Client({ connectionString: url });
+  await db.connect();
+  try {
+    const { rows: [shop] } = await db.query<{ id: string; organization_id: string; name: string }>(
+      dealershipId ? 'SELECT id, organization_id, name FROM platform.dealership WHERE id::text = $1'
+        : 'SELECT id, organization_id, name FROM platform.dealership ORDER BY created_at LIMIT 1', dealershipId ? [dealershipId] : []);
+    if (!shop) return fail(dealershipId ? `no dealership ${dealershipId}` : 'no dealership yet: finish /setup first');
+
+    const ctx = await auth.$context;
+    const hash = await ctx.password.hash(password);
+    let login = await ctx.internalAdapter.findUserByEmail(email);
+    if (login) await ctx.internalAdapter.updatePassword(login.user.id, hash);
+    else {
+      const user = await ctx.internalAdapter.createUser({ email, name: 'Demo User', emailVerified: true }, { method: 'email-password' });
+      await ctx.internalAdapter.linkAccount({ userId: user.id, providerId: 'credential', accountId: user.id, password: hash });
+      login = await ctx.internalAdapter.findUserByEmail(email);
+    }
+    const subject = login!.user.id;
+
+    await db.query('BEGIN');
+    await db.query('UPDATE auth."user" SET "twoFactorEnabled" = false WHERE id = $1', [subject]);
+    const { rows: [me] } = await db.query<{ id: string }>(
+      `INSERT INTO platform.app_user (organization_id, email, first_name, last_name, auth_subject)
+       VALUES ($1, $2, 'Demo', 'User', $3)
+       ON CONFLICT (lower(email)) DO UPDATE SET auth_subject = EXCLUDED.auth_subject, is_active = true, updated_at = now()
+       RETURNING id`, [shop.organization_id, email, subject]);
+    await db.query(
+      `INSERT INTO platform.user_role SELECT $1, $2, id FROM platform.role WHERE code = 'admin' ON CONFLICT DO NOTHING`, [me!.id, shop.id]);
+    await db.query('DELETE FROM auth."rateLimit" WHERE key LIKE \'%/sign-in/%\'');
+    await db.query('COMMIT');
+    console.log(`Demo login ready at ${shop.name}: ${email} (dealer admin, no two-factor)`);
+  } finally {
+    await db.end();
+  }
+}
+
 const [command, arg] = process.argv.slice(2);
 if (command === 'reset-owner-password') await resetOwnerPassword(arg);
-else fail('usage: node dist/cli.js reset-owner-password [email]');
+else if (command === 'create-demo-user') { await createDemoUser(arg); process.exit(0); }
+else fail('usage: node dist/cli.js reset-owner-password [email] | create-demo-user [dealership-id]');

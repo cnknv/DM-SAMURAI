@@ -20,6 +20,15 @@ export interface Staff {
   roles: string[];
 }
 
+/**
+ * The shared login on a public demo server (DS_DEMO_EMAIL, unset everywhere else). Anyone may sign in with it, so it
+ * skips two-factor and can't change its own password, two-factor, name or roles. Created by `cli.js create-demo-user`.
+ */
+export function isDemoAccount(email: string | null | undefined): boolean {
+  const demo = process.env.DS_DEMO_EMAIL?.trim().toLowerCase();
+  return !!demo && email?.trim().toLowerCase() === demo;
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function requireSession(req: FastifyRequest) {
@@ -53,7 +62,7 @@ export async function inDealership<T>(
     );
     const me = rows[0];
     if (!me) throw new HttpError(403, 'no_access_to_dealership');
-    if (me.needs_two_factor && !session.user.twoFactorEnabled) throw new HttpError(403, 'two_factor_required');
+    if (me.needs_two_factor && !session.user.twoFactorEnabled && !isDemoAccount(session.user.email)) throw new HttpError(403, 'two_factor_required');
 
     await db.query("SELECT set_config('app.user_id', $1, true)", [me.id]); // who changed what (price history, audit)
     // a dealer admin can do everything a manager can (plus the admin screens it is checked for by name)

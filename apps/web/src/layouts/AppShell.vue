@@ -115,9 +115,11 @@ async function signOut() {
             <div class="fg-1">{{ userName }}</div>
             <div class="small text-truncate">{{ me?.user.email }}</div>
           </template>
-          <DsDropdownItem :to="{ name: 'profile' }" icon="person">Personal info</DsDropdownItem>
-          <DsDropdownItem :to="{ name: 'password' }" icon="password">Change password</DsDropdownItem>
-          <DsDropdownItem :to="{ name: 'two-factor' }" icon="two-factor">Two-factor sign-in</DsDropdownItem>
+          <template v-if="!me?.user.demo">
+            <DsDropdownItem :to="{ name: 'profile' }" icon="person">Personal info</DsDropdownItem>
+            <DsDropdownItem :to="{ name: 'password' }" icon="password">Change password</DsDropdownItem>
+            <DsDropdownItem :to="{ name: 'two-factor' }" icon="two-factor">Two-factor sign-in</DsDropdownItem>
+          </template>
           <DsDropdownItem :icon="theme === 'dark' ? 'light' : 'dark'" @click="theme = theme === 'dark' ? 'light' : 'dark'">
             {{ theme === 'dark' ? 'Light theme' : 'Dark theme' }}
           </DsDropdownItem>

@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { api, ApiError } from './api';
 
 export interface Me {
-  user: { name: string; email: string; twoFactorEnabled: boolean };
+  user: { name: string; email: string; twoFactorEnabled: boolean; demo: boolean };
   dealerships: { id: string; name: string; roles: string[]; requiresTwoFactor: boolean; sellsCars: boolean; hasService: boolean }[];
 }
 
