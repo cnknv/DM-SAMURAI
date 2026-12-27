@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // "Start with demo data" in the first-run wizard: the same seed files as ./db/seed/load-demo.sh
-// (inventory, customers, deals, trade-ins, all posted to the books), plus a drawn picture of each car.
+// (inventory, customers, deals, trade-ins, all posted to the books), plus pictures of each car: the
+// photos in db/seed/photos when one matches make, model and colour, else a drawn picture.
 // Runs as the app's own database role inside the new rooftop (RLS applies), never as the owner.
 // The VIN registry is shared by every dealership in the database, so each load gets its own VIN serials.
 import { randomInt, randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import type pg from 'pg';
@@ -60,35 +61,70 @@ export function carSvg(color: string | null, body: string | null): string {
 </svg>`;
 }
 
-/**
- * One drawn picture for every car at the rooftop that has no photos yet (real uploads are left alone).
- * Runs in the caller's transaction, with app.dealership_id already set; `written` collects the files so
- * the caller can remove them if the transaction fails. Photo counts follow by trigger.
- */
-export async function drawPictures(db: pg.PoolClient, dealershipId: string, appUserId: string, written: string[]): Promise<number> {
-  const { rows: cars } = await db.query<{ id: string; exterior_color: string | null; body_style: string | null }>(
-    `SELECT iu.id, v.exterior_color, v.body_style FROM sales.inventory_unit iu JOIN master.vehicle v ON v.id = iu.vehicle_id
-      WHERE iu.dealership_id = $1 AND NOT EXISTS (SELECT 1 FROM sales.inventory_photo p WHERE p.inventory_unit_id = iu.id)`,
-    [dealershipId]);
-  for (const car of cars) {
-    const photo = await toWebp(await sharp(Buffer.from(carSvg(car.exterior_color, car.body_style))).png().toBuffer());
-    const id = randomUUID();
-    const [large, thumb] = keys(dealershipId, car.id, id);
-    await files.put(large!, photo.large);
-    await files.put(thumb!, photo.thumb);
-    written.push(large!, thumb!);
-    await db.query(
-      `INSERT INTO sales.inventory_photo (id, inventory_unit_id, sort_order, width, height, bytes, uploaded_by)
-       VALUES ($1, $2, 0, $3, $4, $5, $6)`,
-      [id, car.id, photo.width, photo.height, photo.large.length + photo.thumb.length, appUserId]);
+const slug = (...parts: (string | null)[]) => parts.join(' ').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+/** db/seed/photos/<make>-<model>-<colour>-<n>.jpg, grouped by car, in file order (1 = front) */
+async function seedPhotos(): Promise<Map<string, string[]>> {
+  const dir = join(SEED_DIR, 'photos');
+  const names = (await readdir(dir).catch(() => [] as string[])).filter((f) => /-\d+\.jpg$/.test(f)).sort();
+  const byCar = new Map<string, string[]>();
+  for (const f of names) {
+    const car = f.replace(/-\d+\.jpg$/, '');
+    byCar.set(car, [...(byCar.get(car) ?? []), join(dir, f)]);
   }
-  return cars.length;
+  return byCar;
 }
 
-/** drawPictures in its own transaction, credited to the rooftop's first owner. Returns how many cars got one. */
+/**
+ * Pictures for every car at the rooftop that has no photos yet (real uploads are left alone): the matching
+ * seed photos, else one drawn picture. With `replaceDrawn`, a car whose only picture is an earlier drawn one
+ * (1600×1000) gets the seed photos instead, and that picture's files go into `stale` for the caller to delete
+ * after COMMIT. Runs in the caller's transaction, with app.dealership_id already set; `written` collects the
+ * files so the caller can remove them if the transaction fails. Photo counts follow by trigger.
+ */
+export async function drawPictures(db: pg.PoolClient, dealershipId: string, appUserId: string, written: string[],
+  replaceDrawn = false, stale: string[] = []): Promise<number> {
+  const seed = await seedPhotos();
+  const { rows: cars } = await db.query<{ id: string; make: string; model: string; exterior_color: string | null; body_style: string | null; drawn_id: string | null }>(
+    `SELECT iu.id, v.make, v.model, v.exterior_color, v.body_style, p.id AS drawn_id
+       FROM sales.inventory_unit iu JOIN master.vehicle v ON v.id = iu.vehicle_id
+       LEFT JOIN LATERAL (SELECT min(p.id::text)::uuid AS id, count(*) AS n, bool_and(p.width = 1600 AND p.height = 1000) AS drawn
+                            FROM sales.inventory_photo p WHERE p.inventory_unit_id = iu.id) p ON true
+      WHERE iu.dealership_id = $1 AND (p.n = 0 OR ($2 AND p.n = 1 AND p.drawn))`,
+    [dealershipId, replaceDrawn]);
+  let n = 0;
+  for (const car of cars) {
+    const photos = seed.get(slug(car.make, car.model, car.exterior_color));
+    if (car.drawn_id) {
+      if (!photos) continue; // already drawn, nothing better to offer
+      await db.query('DELETE FROM sales.inventory_photo WHERE id = $1', [car.drawn_id]);
+      stale.push(...keys(dealershipId, car.id, car.drawn_id));
+    }
+    const images = photos ? await Promise.all(photos.map((f) => readFile(f)))
+      : [await sharp(Buffer.from(carSvg(car.exterior_color, car.body_style))).png().toBuffer()];
+    for (const [i, image] of images.entries()) {
+      const photo = await toWebp(image);
+      const id = randomUUID();
+      const [large, thumb] = keys(dealershipId, car.id, id);
+      await files.put(large!, photo.large);
+      await files.put(thumb!, photo.thumb);
+      written.push(large!, thumb!);
+      await db.query(
+        `INSERT INTO sales.inventory_photo (id, inventory_unit_id, sort_order, width, height, bytes, uploaded_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [id, car.id, i, photo.width, photo.height, photo.large.length + photo.thumb.length, appUserId]);
+    }
+    n++;
+  }
+  return n;
+}
+
+/** drawPictures in its own transaction, credited to the rooftop's first owner, swapping earlier drawn pictures
+ *  for seed photos. Returns how many cars got pictures. */
 export async function drawDemoPictures(dealershipId: string): Promise<number> {
   const db = await pool.connect();
   const written: string[] = [];
+  const stale: string[] = [];
   try {
     await db.query('BEGIN');
     await db.query("SELECT set_config('app.dealership_id', $1, true)", [dealershipId]);
@@ -97,8 +133,9 @@ export async function drawDemoPictures(dealershipId: string): Promise<number> {
          JOIN platform.role r ON r.id = ur.role_id AND r.code = 'owner' ORDER BY u.created_at LIMIT 1`, [dealershipId]);
     if (!owner) throw new Error('no owner at that rooftop');
     await db.query("SELECT set_config('app.user_id', $1, true)", [owner.id]);
-    const n = await drawPictures(db, dealershipId, owner.id, written);
+    const n = await drawPictures(db, dealershipId, owner.id, written, true, stale);
     await db.query('COMMIT');
+    await files.remove(stale);
     return n;
   } catch (err) {
     await db.query('ROLLBACK').catch(() => {});
