@@ -2,7 +2,7 @@
 // Deal desk: cash, outside-finance and BHPH (buy here, pay here) retail deals.
 // A deal starts as a quote on one car (the car shows "pending sale"); the desk sets price, fees, tax,
 // down payment and the lender's terms; a manager finalizes it. Finalizing marks the car sold and
-// posts one balanced entry (CLAUDE.md rule 6) plus outbox events (rule 7), all in one transaction.
+// posts one balanced entry plus outbox events, all in one transaction.
 // Trade-in: sales enters the car and the allowance; a manager sets the ACV (what it's really worth).
 // At finalize the trade becomes a stock unit at ACV, its payoff is owed to the lienholder, and any
 // over-allowance (allowance above ACV) comes off the sale.

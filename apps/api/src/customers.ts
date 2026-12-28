@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Customers: search, add, view, edit. Everyone at the rooftop works with customers (sales adds them
 // at the desk). Phone numbers are stored in E.164. No SSN / DOB here: those live encrypted on the
-// credit application (CLAUDE.md rule 4).
+// credit application.
 import { toE164 } from '@dmsamurai/shared/phone';
 import { US_STATES } from '@dmsamurai/shared/us';
 import type { FastifyInstance } from 'fastify';

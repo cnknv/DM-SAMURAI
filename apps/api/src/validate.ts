@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Input checks shared by the routes. Money stays a string end to end (CLAUDE.md rule 1).
+// Input checks shared by the routes. Money stays a string end to end.
 import { money } from '@dmsamurai/shared/money';
 import { isCalendarDate } from '@dmsamurai/shared/dates';
 import type { FastifyReply } from 'fastify';

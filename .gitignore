@@ -13,3 +13,6 @@ graphify-out/
 docker-compose.override.yml
 deploy/Caddyfile.local
 deploy/uat/
+
+# local AI-assistant notes, not published
+CLAUDE.md

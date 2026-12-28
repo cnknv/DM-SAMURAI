@@ -11,7 +11,7 @@ import { replyAddress } from '@dmsamurai/shared/webhooks';
 import nodemailer from 'nodemailer';
 import pg from 'pg';
 
-// calendar dates stay 'YYYY-MM-DD' strings (CLAUDE.md rule 2), as in the API
+// calendar dates stay 'YYYY-MM-DD' strings, as in the API
 pg.types.setTypeParser(pg.types.builtins.DATE, (v) => v);
 
 const cipher = createLocalCipher(); // refuse to start without a valid DS_MASTER_KEY

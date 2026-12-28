@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Regenerates packages/shared/src/db-types.ts from the running database (CLAUDE.md rule 9: after
+# Regenerates packages/shared/src/db-types.ts from the running database (after
 # every schema change). Postgres isn't published to the host, so codegen runs in a throwaway
 # container on the compose network.   Usage: ./db/gen-types.sh
 set -euo pipefail

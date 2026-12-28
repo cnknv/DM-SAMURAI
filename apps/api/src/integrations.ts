@@ -4,7 +4,7 @@
 // are stored, and never sent back to the browser (only their last 4 characters) or logged.
 // The .env values (SMTP_*, SENDGRID_*, TWILIO_*) are the server's defaults: a rooftop uses them until it
 // saves its own. "Test connection" checks the credentials with the provider, outside any transaction
-// (CLAUDE.md rule 7), and never sends a message: sending goes through comm.send() and the worker.
+// and never sends a message: sending goes through comm.send() and the worker.
 import { createLocalCipher } from '@dmsamurai/shared/crypto';
 import { toE164 } from '@dmsamurai/shared/phone';
 import { LOAN_NOTICES, NOTICE_CHANNELS, SERVICE_NOTICES, VISIT_NOTICES } from '@dmsamurai/shared/notify';

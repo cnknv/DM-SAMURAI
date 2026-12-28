@@ -2,7 +2,7 @@
 // Service department (build step 5): repair orders (ROs) for customers' cars, and internal ROs that recondition lot cars.
 // Steps: estimate → open (the customer approved it; internal: work started) → completed (every job has its 3 Cs)
 // → invoiced (posted to the books) → closed (paid in full). Lines can change until the invoice; an RO can be voided before it.
-// Books (CLAUDE.md rule 6): a customer invoice debits the customer's charge account and credits labor, parts, fees and
+// Books: a customer invoice debits the customer's charge account and credits labor, parts, fees and
 // sales tax; each payment moves it from the charge account to cash. An internal RO adds its cost (labor at the internal
 // rate, parts at cost) to the car's cost, against in-house recon clearing.
 // Parts from the catalog (parts.ts) link to it; stocked ones come off the shelf when the RO is invoiced.

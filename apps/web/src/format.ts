@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Display formatting. Money arrives from the API as a decimal string and is formatted as a string:
-// Intl.NumberFormat formats strings exactly, so no float rounding (CLAUDE.md rule 1).
+// Intl.NumberFormat formats strings exactly, so no float rounding.
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 const usdWhole = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
 const int = new Intl.NumberFormat('en-US');

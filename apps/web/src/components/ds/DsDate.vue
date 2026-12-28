@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- Calendar date as a 'YYYY-MM-DD' string (CLAUDE.md rule 2), using the browser's date picker. -->
+<!-- Calendar date as a 'YYYY-MM-DD' string, using the browser's date picker. -->
 <script setup lang="ts">
 import { useId } from 'vue';
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Inventory (build step 2): list & aging, KPIs, unit detail, buying a car, price/status changes and
 // added costs. Purchases and costs post a balanced accounting entry in the same transaction
-// (CLAUDE.md rule 6) and an outbox event for other systems (rule 7).
+// and an outbox event for other systems.
 // Everyone at the rooftop can see the lot; only owner/manager/office see cost and gross and make changes.
 import { todayIn } from '@dmsamurai/shared/dates';
 import { FUEL_TYPES } from '@dmsamurai/shared/vin';

@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- Money input. The value stays a string ('16995.00'), never a JS number (CLAUDE.md rule 1).
+<!-- Money input. The value stays a string ('16995.00'), never a JS number.
      Accepts "$16,995" as typed and hands back "16995"; anything else shows an error. -->
 <script setup lang="ts">
 import { computed, useId } from 'vue';

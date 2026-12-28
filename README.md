@@ -55,7 +55,3 @@ with Twilio (A2P 10DLC) before automated texts can be sent; the Integrations scr
 
 DM Samurai is licensed under the **GNU Affero General Public License v3.0 or later** (see `LICENSE`).
 If you modify it and let others use it over a network, you must offer them your modified source code.
-
-## Development
-
-See `CLAUDE.md` for the architecture, rules and build order.
