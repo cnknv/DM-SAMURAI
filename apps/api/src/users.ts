@@ -12,7 +12,7 @@ import { send } from './comm.js';
 import { pool } from './db.js';
 import { kysely } from './kysely.js';
 import { requireAdmin } from './rooftop.js';
-import { HttpError, inDealership, type Staff } from './tenant.js';
+import { HttpError, inDealership, isDemoAccount, type Staff } from './tenant.js';
 import { badInput } from './validate.js';
 
 const LINK_HOURS = { invite: 7 * 24, reset: 24 } as const;
@@ -28,6 +28,12 @@ const LinkInput = z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) });
 const UseLinkInput = LinkInput.extend({ password: z.string().min(MIN_PASSWORD_LENGTH).max(200) });
 
 /** Only owners make owners, and an admin can't edit an owner or reset their password (that would take the account over). */
+/** the shared demo login keeps its roles and password, whoever is signed in */
+async function guardDemo(db: pg.PoolClient, userId: string) {
+  const { rows: [u] } = await db.query<{ email: string }>('SELECT email FROM platform.app_user WHERE id = $1', [userId]);
+  if (isDemoAccount(u?.email)) throw new HttpError(403, 'demo_account');
+}
+
 async function guardOwners(db: pg.PoolClient, staff: Staff, roles: string[], userId?: string) {
   if (staff.roles.includes('owner')) return;
   if (roles.includes('owner')) throw new HttpError(403, 'owners_only');
@@ -167,6 +173,7 @@ export function registerUserRoutes(app: FastifyInstance) {
     const input = parsed.data;
     return inDealership(req, async (db, staff) => {
       requireAdmin(staff);
+      await guardDemo(db, req.params.id);
       await guardOwners(db, staff, input.roles, req.params.id);
       if (req.params.id === staff.appUserId && !input.isActive) throw new HttpError(409, 'cannot_deactivate_yourself');
       const { rows: [user] } = await db.query<{ auth_subject: string | null }>(
@@ -204,6 +211,7 @@ export function registerUserRoutes(app: FastifyInstance) {
     if (!UUID.safeParse(req.params.id).success) throw new HttpError(404, 'not_found');
     return inDealership(req, async (db, staff) => {
       requireAdmin(staff);
+      await guardDemo(db, req.params.id);
       await guardOwners(db, staff, [], req.params.id);
       const { rows: [user] } = await db.query<{ auth_subject: string | null; is_active: boolean }>(
         'SELECT auth_subject, is_active FROM platform.app_user WHERE id = $1', [req.params.id]);

@@ -29,7 +29,10 @@ import { registerInboxRoutes } from './inbox.js';
 import { registerPartRoutes } from './parts.js';
 import { registerServiceRoutes } from './service.js';
 import { registerWebhookRoutes } from './webhooks.js';
-import { HttpError, inDealership, requireSession } from './tenant.js';
+import { HttpError, inDealership, isDemoAccount, requireSession } from './tenant.js';
+
+// Better Auth endpoints the shared demo login may not use: its password, two-factor, profile and everyone's sessions
+const DEMO_LOCKED = /^\/api\/auth\/(change-password|change-email|set-password|update-user|delete-user|revoke-(other-)?sessions?|two-factor\/)/;
 
 createLocalCipher(); // refuse to start without a valid DS_MASTER_KEY
 
@@ -74,6 +77,10 @@ app.route({
   url: '/api/auth/*',
   async handler(req, reply) {
     const url = new URL(req.url, process.env.BETTER_AUTH_URL ?? `http://${req.headers.host}`);
+    // the shared demo login: visitors must not lock each other out
+    if (DEMO_LOCKED.test(url.pathname) && isDemoAccount((await auth.api.getSession({ headers: fromNodeHeaders(req.headers) }))?.user.email)) {
+      return reply.status(403).send({ error: 'demo_account' });
+    }
     const response = await auth.handler(
       new Request(url, {
         method: req.method,
@@ -117,9 +124,9 @@ app.get('/api/me', async (req) => {
     dealership_id: string; name: string; role_codes: string[]; requires_two_factor: boolean; sells_cars: boolean; has_service: boolean;
   }>('SELECT * FROM platform.dealerships_for_user($1)', [session.user.id]);
   return {
-    user: { name: session.user.name, email: session.user.email, twoFactorEnabled: !!session.user.twoFactorEnabled },
+    user: { name: session.user.name, email: session.user.email, twoFactorEnabled: !!session.user.twoFactorEnabled, demo: isDemoAccount(session.user.email) },
     dealerships: rows.map((r) => ({
-      id: r.dealership_id, name: r.name, roles: r.role_codes, requiresTwoFactor: r.requires_two_factor,
+      id: r.dealership_id, name: r.name, roles: r.role_codes, requiresTwoFactor: r.requires_two_factor && !isDemoAccount(session.user.email),
       sellsCars: r.sells_cars, hasService: r.has_service,
     })),
   };
