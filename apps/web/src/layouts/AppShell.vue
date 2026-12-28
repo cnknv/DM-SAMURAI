@@ -19,6 +19,7 @@ const route = useRoute();
 const router = useRouter();
 const userName = computed(() => me.value?.user.name ?? '');
 const seesLoans = computed(() => myRoles.value.some((r) => ['owner', 'manager', 'office', 'f_and_i', 'collections'].includes(r)));
+const seesTitles = computed(() => myRoles.value.some((r) => ['owner', 'manager', 'admin', 'office', 'sales', 'f_and_i'].includes(r)));
 const seesReports = computed(() => myRoles.value.some((r) => ['owner', 'manager', 'admin', 'office'].includes(r)));
 const seesService = computed(() => myRoles.value.some((r) => ['owner', 'manager', 'admin', 'office', 'service_advisor', 'technician'].includes(r)));
 const rooftops = computed(() => me.value?.dealerships ?? []);
@@ -69,6 +70,7 @@ async function signOut() {
           <div class="app-sidebar-heading">Sales</div>
           <RouterLink class="nav-link" :to="{ name: 'inventory' }"><DsIcon name="car" />Inventory</RouterLink>
           <RouterLink class="nav-link" :to="{ name: 'deals' }"><DsIcon name="deals" />Deals</RouterLink>
+          <RouterLink v-if="seesTitles" class="nav-link" :to="{ name: 'titles' }"><DsIcon name="titles" />Titles & tags</RouterLink>
           <RouterLink v-if="seesLoans" class="nav-link" :to="{ name: 'loans' }"><DsIcon name="loans" />Loans</RouterLink>
         </template>
         <template v-if="seesService && hasService">

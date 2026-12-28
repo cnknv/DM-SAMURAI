@@ -711,6 +711,7 @@ export interface PlatformDealership {
   sells_cars: Generated<boolean>;
   state: string | null;
   tax_id: string | null;
+  temp_tag_days: Generated<number>;
   timezone: Generated<string>;
   updated_at: Generated<Timestamp>;
 }
@@ -1210,6 +1211,7 @@ export interface SalesTempTag {
   issued_on: string;
   state_reference: string | null;
   tag_number: string;
+  void_reason: string | null;
   voided_at: Timestamp | null;
 }
 

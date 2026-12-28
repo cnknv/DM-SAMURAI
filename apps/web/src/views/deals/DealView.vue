@@ -23,6 +23,7 @@ import AppShell from '../../layouts/AppShell.vue';
 import { dealershipId, myRoles } from '../../session';
 import { showPhone } from '../customers/customer';
 import { photoUrl, vehicleName } from '../inventory/inventory';
+import TitleCard from '../titles/TitleCard.vue';
 import { DEAL_STATUS, DEAL_TYPES, dealTone, LENDER_TYPES, PAYMENT_METHODS } from './deal';
 
 interface Fee { fee_code: string; description: string | null; amount: string; taxable: boolean; is_government: boolean }
@@ -582,6 +583,8 @@ const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0'
               </div>
             </div>
           </DsCard>
+          <!-- keyed on the status: signing or finalizing here makes the buyer's title and temp tag appear -->
+          <TitleCard v-if="['contracted', 'funded', 'finalized'].includes(detail.deal.status)" :key="detail.deal.status" :unit-id="detail.unit.id" />
         </div>
       </div>
       <PdfPreview ref="pdf" />

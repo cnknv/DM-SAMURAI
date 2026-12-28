@@ -38,6 +38,7 @@ import SetupView from './views/SetupView.vue';
 import SignInView from './views/SignInView.vue';
 import TwoFactorView from './views/TwoFactorView.vue';
 import ReportsView from './views/reports/ReportsView.vue';
+import TitlesView from './views/titles/TitlesView.vue';
 import AccountingView from './views/reports/AccountingView.vue';
 
 declare module 'vue-router' {
@@ -64,6 +65,7 @@ export const router = createRouter({
     { path: '/leads/:id', name: 'lead', component: CustomerView, meta: { dept: 'sales', title: 'Lead' } },
     { path: '/inbox', name: 'inbox', component: InboxView, meta: { title: 'Inbox' } },
     { path: '/deals', name: 'deals', component: DealsView, meta: { dept: 'sales', title: 'Deals' } },
+    { path: '/titles', name: 'titles', component: TitlesView, meta: { dept: 'sales', title: 'Titles & tags' } },
     { path: '/deals/new', name: 'deal-add', component: NewDealView, meta: { dept: 'sales', title: 'Start a deal' } },
     { path: '/deals/:id', name: 'deal', component: DealView, meta: { dept: 'sales', title: 'Deal' } },
     { path: '/loans', name: 'loans', component: LoansView, meta: { dept: 'sales', title: 'Loans' } },

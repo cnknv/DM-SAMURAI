@@ -724,6 +724,10 @@ export function registerDealRoutes(app: FastifyInstance) {
         await outbox(k, staff.dealershipId, 'inventory.unit_deleted', 'inventory_unit', trade.unit_id, { stockNumber: trade.stock_number });
       }
       await k.updateTable('sales.deal').set({ status: 'unwound', updated_at: sql`now()` }).where('id', '=', deal.id).execute();
+      // the buyer gives the car back: their temp tag is dead, and the next sale starts its own buyer's title
+      await k.updateTable('sales.temp_tag').set({ voided_at: sql`now()`, void_reason: 'deal unwound' })
+        .where('deal_id', '=', deal.id).where('voided_at', 'is', null).execute();
+      await k.deleteFrom('sales.title_record').where('inventory_unit_id', '=', deal.inventory_unit_id).where('direction', '=', 'outbound').execute();
       await setLeadSold(k, deal.buyer_id, false);
       await k.insertInto('platform.audit_log').values({
         dealership_id: staff.dealershipId, user_id: staff.appUserId, table_name: 'deal', record_id: deal.id, action: 'update',

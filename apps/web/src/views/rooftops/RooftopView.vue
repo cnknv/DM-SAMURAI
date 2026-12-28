@@ -21,13 +21,13 @@ import ServiceHoursCard from './ServiceHoursCard.vue';
 interface Rooftop {
   name: string; legal_name: string | null; address_line1: string | null; address_line2: string | null; city: string | null;
   state: string | null; postal_code: string | null; phone: string | null; dealer_license_no: string | null;
-  dealer_license_expires: string | null; tax_id: string | null; timezone: string; default_doc_fee: string | null; sales_tax_rate: string | null;
+  dealer_license_expires: string | null; tax_id: string | null; timezone: string; default_doc_fee: string | null; sales_tax_rate: string | null; temp_tag_days: number;
   sells_cars: boolean; has_service: boolean;
 }
 
 const f = reactive({
   name: '', legalName: '', addressLine1: '', addressLine2: '', city: '', state: '', postalCode: '', phone: '',
-  dealerLicenseNo: '', dealerLicenseExpires: '', taxId: '', timezone: 'America/Chicago', defaultDocFee: '', salesTaxRate: '',
+  dealerLicenseNo: '', dealerLicenseExpires: '', taxId: '', timezone: 'America/Chicago', defaultDocFee: '', salesTaxRate: '', tempTagDays: '30',
   sellsCars: true, hasService: true,
 });
 const savedJson = ref('');
@@ -47,7 +47,7 @@ async function load() {
       name: r.name, legalName: r.legal_name ?? '', addressLine1: r.address_line1 ?? '', addressLine2: r.address_line2 ?? '',
       city: r.city ?? '', state: r.state ?? '', postalCode: r.postal_code ?? '', phone: r.phone ? formatPhone(r.phone) : '',
       dealerLicenseNo: r.dealer_license_no ?? '', dealerLicenseExpires: r.dealer_license_expires ?? '', taxId: r.tax_id ?? '',
-      timezone: r.timezone, defaultDocFee: r.default_doc_fee ?? '0', salesTaxRate: r.sales_tax_rate ?? '0',
+      timezone: r.timezone, defaultDocFee: r.default_doc_fee ?? '0', salesTaxRate: r.sales_tax_rate ?? '0', tempTagDays: String(r.temp_tag_days),
       sellsCars: r.sells_cars, hasService: r.has_service,
     });
     savedJson.value = JSON.stringify(f);
@@ -133,6 +133,8 @@ async function save() {
           <div class="grid gap-4 md:grid-cols-3">
             <DsMoney v-if="f.sellsCars" v-model="f.defaultDocFee" label="Doc fee" :error="errors.defaultDocFee" />
             <DsInput v-model="f.salesTaxRate" label="Sales tax %" inputmode="decimal" :maxlength="7" :error="errors.salesTaxRate" />
+            <DsInput v-if="f.sellsCars" v-model="f.tempTagDays" label="Temp tag good for (days)" inputmode="numeric" :maxlength="3"
+                     :error="errors.tempTagDays" hint="Your state's limit" />
           </div>
           <p v-if="!f.sellsCars" class="small fg-3 mb-0">Charged on parts and taxed shop fees on repair invoices.</p>
           <p v-else class="small fg-3 mb-0">New deals and repair invoices use the tax rate. Deals already started keep their own doc fee and tax rate.</p>

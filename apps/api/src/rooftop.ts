@@ -43,6 +43,7 @@ const RooftopInput = z.object({
   timezone: z.enum(Object.keys(US_TIME_ZONES) as [string, ...string[]]),
   defaultDocFee: amount('99999.99'),
   salesTaxRate: amount('25', 4),
+  tempTagDays: z.coerce.number().int('whole days').min(1, 'at least 1 day').max(365, 'at most 365 days').optional(), // left out: unchanged
   sellsCars: z.boolean().optional(),   // left out: unchanged
   hasService: z.boolean().optional(),
 });
@@ -59,7 +60,7 @@ const COLUMNS = {
   name: 'name', legalName: 'legal_name', addressLine1: 'address_line1', addressLine2: 'address_line2', city: 'city',
   state: 'state', postalCode: 'postal_code', phone: 'phone', dealerLicenseNo: 'dealer_license_no',
   dealerLicenseExpires: 'dealer_license_expires', taxId: 'tax_id', timezone: 'timezone', defaultDocFee: 'default_doc_fee',
-  salesTaxRate: 'sales_tax_rate', sellsCars: 'sells_cars', hasService: 'has_service',
+  salesTaxRate: 'sales_tax_rate', tempTagDays: 'temp_tag_days', sellsCars: 'sells_cars', hasService: 'has_service',
 } as const;
 
 const NewRooftop = z.object({
@@ -101,7 +102,7 @@ export function registerRooftopRoutes(app: FastifyInstance) {
       requireAdmin(staff);
       return kysely(db).selectFrom('platform.dealership')
         .select(['id', 'name', 'legal_name', 'address_line1', 'address_line2', 'city', 'state', 'postal_code', 'phone',
-          'dealer_license_no', 'dealer_license_expires', 'tax_id', 'timezone', 'default_doc_fee', 'sales_tax_rate', 'sells_cars', 'has_service'])
+          'dealer_license_no', 'dealer_license_expires', 'tax_id', 'timezone', 'default_doc_fee', 'sales_tax_rate', 'temp_tag_days', 'sells_cars', 'has_service'])
         .where('id', '=', staff.dealershipId).executeTakeFirstOrThrow();
     }));
 
@@ -116,6 +117,7 @@ export function registerRooftopRoutes(app: FastifyInstance) {
       const row = Object.fromEntries(Object.entries(COLUMNS).map(([key, col]) => [col, v[key as keyof typeof COLUMNS]]));
       row.sells_cars = v.sellsCars ?? before.sells_cars;
       row.has_service = v.hasService ?? before.has_service;
+      row.temp_tag_days = v.tempTagDays ?? before.temp_tag_days;
       if (!row.sells_cars && !row.has_service) {
         throw new HttpError(400, 'invalid_input', [{ path: 'hasService', message: 'turn on sales, service or both' }]);
       }

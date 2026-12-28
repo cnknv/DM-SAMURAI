@@ -20,6 +20,7 @@ import InterestedLeads from './InterestedLeads.vue';
 import MarketplaceHelper from './MarketplaceHelper.vue';
 import VehiclePhotos from './VehiclePhotos.vue';
 import RepairsCard from '../service/RepairsCard.vue';
+import TitleCard from '../titles/TitleCard.vue';
 import { BUYERS_GUIDE, COST_TYPES, FUEL_TYPES, SOURCE_LABELS, STATUS_LABELS, TITLE_BRANDS, toneBadge, vehicleName, type InventoryRow } from './inventory';
 
 interface Unit extends InventoryRow {
@@ -235,6 +236,7 @@ async function addCost() {
           <VehiclePhotos :unit-id="unit.id" :vehicle="vehicleName(unit)" />
           <InterestedLeads :unit-id="unit.id" />
           <RepairsCard :vehicle-id="unit.vehicle_id" />
+          <TitleCard :unit-id="unit.id" />
 
           <DsCard title="Price & status">
             <form v-if="editable" class="vstack gap-4" @submit.prevent="save">
